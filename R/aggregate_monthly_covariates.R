@@ -48,7 +48,15 @@ aggregate_monthly_covariates <- function(daily_master) {
   stats <- do.call(rbind, out$value)
   expected_stats <- c("mean_value", "min_value", "max_value", "n_observations")
   if (!is.matrix(stats) || !all(expected_stats %in% colnames(stats))) {
-    stop("Monthly aggregation returned an unexpected statistics structure.", call. = FALSE)
+    found_stats <- if (is.null(colnames(stats))) "none" else paste(colnames(stats), collapse = ", ")
+    stop(
+      sprintf(
+        "Monthly aggregation expected stats [%s] but found [%s].",
+        paste(expected_stats, collapse = ", "),
+        found_stats
+      ),
+      call. = FALSE
+    )
   }
   stats_df <- as.data.frame(stats)
   stats_df[] <- lapply(stats_df, as.numeric)
