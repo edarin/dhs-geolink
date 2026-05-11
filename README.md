@@ -35,3 +35,42 @@ Develop linkage between DHS clusters and ACLED, UPCD, ERA5, LGHAP (air pollutant
 - `NAMESPACE`: exported functions
 - `R/`: package functions
 - `man/`: Rd documentation
+
+## Proposed workflow structure
+
+Use three script layers aligned to the workflow:
+
+```text
+dhs-geolink/
+├── .env.example
+├── scripts/
+│   ├── 01_download/
+│   │   ├── download_acled.R
+│   │   ├── download_upcd.R
+│   │   ├── download_era5.R
+│   │   ├── download_lghap.R
+│   │   └── download_utci.R
+│   ├── 02_build_master_parquet/
+│   │   ├── build_daily_master.R
+│   │   ├── build_country_partitions.R
+│   │   └── build_exposure_partitions.R
+│   └── 03_extract_summarise/
+│       ├── extract_country_subset.R
+│       ├── summarise_monthly.R
+│       └── summarise_conflict_types.R
+├── R/
+│   ├── daily_master_template.R
+│   ├── aggregate_monthly_covariates.R
+│   ├── update_linked_data.R
+│   └── paths.R
+└── output/
+    └── parquet/   # local build dir from .env (not committed)
+```
+
+### `.env` convention
+
+- Set local parquet root with `DHS_GEOLINK_PARQUET_DIR`.
+- Scripts in `02_build_master_parquet/` should write partitioned parquet files under:
+  - `country=<iso3>/`
+  - `exposure=<domain>/`
+- Scripts in `03_extract_summarise/` should read only from `DHS_GEOLINK_PARQUET_DIR`.
