@@ -28,8 +28,7 @@ aggregate_monthly_covariates <- function(daily_master) {
     mean_value = as.numeric(vapply(groups, mean, numeric(1), na.rm = TRUE)),
     min_value = as.numeric(vapply(groups, min, numeric(1), na.rm = TRUE)),
     max_value = as.numeric(vapply(groups, max, numeric(1), na.rm = TRUE)),
-    n_days = as.integer(vapply(groups, function(x) sum(!is.na(x)), integer(1))),
-    stringsAsFactors = FALSE
+    n_days = as.integer(vapply(groups, function(x) sum(!is.na(x)), integer(1)))
   )
 
   split_key <- strsplit(out$key, "\\|\\|")

@@ -19,7 +19,6 @@ daily_master_template <- function() {
     variable_type = character(),
     value = numeric(),
     unit = character(),
-    aggregation_method = character(),
-    stringsAsFactors = FALSE
+    aggregation_method = character()
   )
 }

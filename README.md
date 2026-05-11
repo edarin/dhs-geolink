@@ -1,6 +1,7 @@
 # dhs_geolink
 
-R package name: **dhs_geolink**.
+Project name: **dhs_geolink**.  
+R package identifier: **dhsgeolink**.
 
 ## Aim
 

@@ -8,10 +8,7 @@
 #' @return Updated daily master data frame.
 #' @export
 update_linked_data <- function(daily_master, new_rows) {
-  missing_in_new <- setdiff(names(daily_master), names(new_rows))
-  missing_in_master <- setdiff(names(new_rows), names(daily_master))
-
-  if (length(missing_in_new) > 0 || length(missing_in_master) > 0) {
+  if (!setequal(names(daily_master), names(new_rows))) {
     stop("daily_master and new_rows must contain the same columns.", call. = FALSE)
   }
 
