@@ -19,9 +19,15 @@ aggregate_monthly_covariates <- function(daily_master) {
     )
   }
 
+  date_values <- if (inherits(daily_master$date, "Date")) {
+    daily_master$date
+  } else {
+    as.Date(daily_master$date)
+  }
+
   monthly <- data.frame(
     cluster_id = daily_master$cluster_id,
-    month = format(as.Date(daily_master$date), "%Y-%m"),
+    month = format(date_values, "%Y-%m"),
     variable_name = daily_master$variable_name,
     value = daily_master$value
   )
