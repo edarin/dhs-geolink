@@ -3,7 +3,9 @@ Type: Package
 Title: Link DHS Clusters with Daily Contextual Covariates
 Version: 0.0.0.9000
 Authors@R:
-    person("DHS GeoLink Team", role = c("aut", "cre"), email = "edarin@users.noreply.github.com")
+    person(given = "Edarin", family = "Maintainer",
+           role = c("aut", "cre"),
+           email = "edarin@users.noreply.github.com")
 Description: Scaffolding for a workflow that links DHS clusters with
     daily conflict, weather, and pollution covariates and provides
     monthly aggregation and update helpers.

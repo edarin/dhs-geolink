@@ -19,23 +19,32 @@ aggregate_monthly_covariates <- function(daily_master) {
     )
   }
 
-  month <- format(as.Date(daily_master$date), "%Y-%m")
-  key <- paste(daily_master$cluster_id, month, daily_master$variable_name, sep = "||")
-  groups <- split(daily_master$value, key)
-
-  out <- data.frame(
-    key = names(groups),
-    mean_value = as.numeric(vapply(groups, mean, numeric(1), na.rm = TRUE)),
-    min_value = as.numeric(vapply(groups, min, numeric(1), na.rm = TRUE)),
-    max_value = as.numeric(vapply(groups, max, numeric(1), na.rm = TRUE)),
-    n_days = as.integer(vapply(groups, function(x) sum(!is.na(x)), integer(1)))
+  monthly <- data.frame(
+    cluster_id = daily_master$cluster_id,
+    month = format(as.Date(daily_master$date), "%Y-%m"),
+    variable_name = daily_master$variable_name,
+    value = daily_master$value
   )
 
-  split_key <- strsplit(out$key, "\\|\\|")
-  out$cluster_id <- vapply(split_key, `[`, character(1), 1)
-  out$month <- vapply(split_key, `[`, character(1), 2)
-  out$variable_name <- vapply(split_key, `[`, character(1), 3)
-  out$key <- NULL
+  out <- aggregate(
+    value ~ cluster_id + month + variable_name,
+    data = monthly,
+    FUN = function(x) {
+      c(
+        mean_value = mean(x, na.rm = TRUE),
+        min_value = min(x, na.rm = TRUE),
+        max_value = max(x, na.rm = TRUE),
+        n_days = sum(!is.na(x))
+      )
+    }
+  )
+
+  stats <- do.call(rbind, out$value)
+  out$value <- NULL
+  out$mean_value <- as.numeric(stats[, "mean_value"])
+  out$min_value <- as.numeric(stats[, "min_value"])
+  out$max_value <- as.numeric(stats[, "max_value"])
+  out$n_days <- as.integer(stats[, "n_days"])
 
   out[, c("cluster_id", "month", "variable_name", "mean_value", "min_value", "max_value", "n_days")]
 }
