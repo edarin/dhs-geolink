@@ -36,6 +36,9 @@ aggregate_monthly_covariates <- function(daily_master) {
     value ~ cluster_id + month + variable_name,
     data = monthly,
     FUN = function(x) {
+      if (all(is.na(x))) {
+        return(c(mean_value = NA_real_, min_value = NA_real_, max_value = NA_real_, n_observations = 0))
+      }
       c(
         mean_value = mean(x, na.rm = TRUE),
         min_value = min(x, na.rm = TRUE),
