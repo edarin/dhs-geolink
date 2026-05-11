@@ -40,18 +40,17 @@ aggregate_monthly_covariates <- function(daily_master) {
         mean_value = mean(x, na.rm = TRUE),
         min_value = min(x, na.rm = TRUE),
         max_value = max(x, na.rm = TRUE),
-        n_days = sum(!is.na(x))
+        n_observations = sum(!is.na(x))
       )
     }
   )
 
   stats <- do.call(rbind, out$value)
-  storage.mode(stats) <- "double"
   out$value <- NULL
-  out$mean_value <- stats[, "mean_value", drop = TRUE]
-  out$min_value <- stats[, "min_value", drop = TRUE]
-  out$max_value <- stats[, "max_value", drop = TRUE]
-  out$n_days <- stats[, "n_days", drop = TRUE]
+  out$mean_value <- as.numeric(stats[, "mean_value", drop = TRUE])
+  out$min_value <- as.numeric(stats[, "min_value", drop = TRUE])
+  out$max_value <- as.numeric(stats[, "max_value", drop = TRUE])
+  out$n_observations <- as.numeric(stats[, "n_observations", drop = TRUE])
 
-  out[, c("cluster_id", "month", "variable_name", "mean_value", "min_value", "max_value", "n_days")]
+  out[, c("cluster_id", "month", "variable_name", "mean_value", "min_value", "max_value", "n_observations")]
 }
