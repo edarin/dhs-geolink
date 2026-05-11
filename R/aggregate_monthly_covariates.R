@@ -47,10 +47,10 @@ aggregate_monthly_covariates <- function(daily_master) {
 
   stats <- do.call(rbind, out$value)
   out$value <- NULL
-  out$mean_value <- as.numeric(stats[, "mean_value", drop = TRUE])
-  out$min_value <- as.numeric(stats[, "min_value", drop = TRUE])
-  out$max_value <- as.numeric(stats[, "max_value", drop = TRUE])
-  out$n_observations <- as.numeric(stats[, "n_observations", drop = TRUE])
+  stat_cols <- c("mean_value", "min_value", "max_value", "n_observations")
+  for (col in stat_cols) {
+    out[[col]] <- as.numeric(stats[, col, drop = TRUE])
+  }
 
   out[, c("cluster_id", "month", "variable_name", "mean_value", "min_value", "max_value", "n_observations")]
 }
