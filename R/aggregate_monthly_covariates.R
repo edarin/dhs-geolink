@@ -44,7 +44,7 @@ aggregate_monthly_covariates <- function(daily_master) {
   out$mean_value <- as.numeric(stats[, "mean_value"])
   out$min_value <- as.numeric(stats[, "min_value"])
   out$max_value <- as.numeric(stats[, "max_value"])
-  out$n_days <- as.integer(stats[, "n_days"])
+  out$n_days <- as.numeric(stats[, "n_days"])
 
   out[, c("cluster_id", "month", "variable_name", "mean_value", "min_value", "max_value", "n_days")]
 }
