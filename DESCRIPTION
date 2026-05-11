@@ -1,0 +1,14 @@
+Package: dhs_geolink
+Type: Package
+Title: Link DHS Clusters with Daily Contextual Covariates
+Version: 0.0.0.9000
+Authors@R:
+    person("DHS GeoLink Team", role = c("aut", "cre"), email = "maintainers@example.org")
+Description: Scaffolding for a workflow that links DHS clusters with
+    daily conflict, weather, and pollution covariates and provides
+    monthly aggregation and update helpers.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
+LazyData: true

@@ -1,6 +1,6 @@
-# dhs-context-linkr
+# dhs_geolink
 
-Suggested repository/package name: **dhs-context-linkr** (`dhscontextlinkr` in R package format).
+R package name: **dhs_geolink**.
 
 ## Aim
 
@@ -27,3 +27,10 @@ Develop linkage between DHS clusters and ACLED, UPCD, ERA5, LGHAP (air pollutant
    - count of days in 5 temperature bins
    - total values and totals by conflict type
 3. Update functions to refresh linked data outputs.
+
+## Package structure
+
+- `DESCRIPTION`: package metadata
+- `NAMESPACE`: exported functions
+- `R/`: package functions
+- `man/`: Rd documentation
