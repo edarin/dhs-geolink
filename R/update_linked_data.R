@@ -9,7 +9,7 @@
 #' @export
 update_linked_data <- function(daily_master, new_rows) {
   if (!setequal(names(daily_master), names(new_rows))) {
-    stop("daily_master and new_rows must contain the same columns.", call. = FALSE)
+    stop("daily_master and new_rows must contain identical column names.", call. = FALSE)
   }
 
   new_rows <- new_rows[, names(daily_master), drop = FALSE]
