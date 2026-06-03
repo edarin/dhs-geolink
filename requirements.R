@@ -1,16 +1,26 @@
 packages <- c(
+  "remotes",
+  "devtools",
   "tidyverse",
   "rdhs",
   "readstata13",
   "duckdb",
   "arrow",
   "sf",
-  "here"
+  "rnaturalearth",
+  "rnaturalearthdata",
+  "rnaturalearthhires",
+  "here",
+  "geodata"
 )
 
 install_if_missing <- function(pkg) {
   if (!requireNamespace(pkg, quietly = TRUE)) {
-    install.packages(pkg)
+    if (pkg %in% c("rnaturalearthhires")) {
+      devtools::install_github("ropensci/rnaturalearthhires")
+    } else {
+      install.packages(pkg)
+    }
   }
 }
 
