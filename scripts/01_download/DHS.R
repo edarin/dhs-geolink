@@ -497,9 +497,35 @@ log_msg(
   )
 )
 
+# check if CountryName is filled
+missing_country_name <- gps_flagged |>
+  filter(is.na(CountryName)) |>
+  st_drop_geometry() |>
+  distinct(file_source, DHS_CountryCode, CCFIPS, DHSID)
+log_msg(
+  paste(
+    nrow(missing_country_name),
+    " GPS points have missing CountryName and will need to be reviewed manually"
+  ),
+  type = "WARNING"
+)
+
+if (nrow(missing_country_name) > 0) {
+  write.csv(
+    missing_country_name,
+    file.path(
+      Sys.getenv("DATA_OUT_FOLDER"),
+      "DHS",
+      "gps_missing_country_name.csv"
+    ),
+    row.names = FALSE
+  )
+}
+
 # Save for next step (database initialization)
 saveRDS(
   gps_flagged |>
+    filter(!is.na(CountryName)) |>
     filter(in_country) |>
     st_drop_geometry() |>
     select(-in_country),
