@@ -1,5 +1,6 @@
 source("R/setup.R")
-## Set up your DHS credentials [password: Rostockin922!
+# TODO: split this script into multiple smaller scripts for better readability and maintainability, e.g. one for downloading metadata, one for downloading datasets, one for processing GPS data, etc.
+## Set up your DHS credentials
 load_env()
 
 # Set up processing log
