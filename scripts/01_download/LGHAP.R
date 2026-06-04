@@ -34,30 +34,21 @@ if (download) {
       )
     }
   )
+  zip_files <- unlist(lapply(download_result, `[[`, "downloaded"))
 } else {
   message("Skipping download. Set download=TRUE to enable.")
-  download_result <- list(
-    downloaded = character(0),
-    skipped = character(0),
-    failed = character(0),
-    download_dir = get_data_in_folder()
-  )
-  download_result$downloaded <- list.files(
+  zip_files <- list.files(
     file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP"),
-    pattern = "^LGHAP\\.Global_*\\.D001\\.M[0-9]{6}\\.zip$",
+    pattern = "^LGHAP\\.Global_(AOD|PM25)\\.D001\\.M[0-9]{6}\\.zip$",
     full.names = TRUE
   )
 }
 
-print(paste("Downloaded files:", length(download_result$downloaded)))
+message(paste("Files to extract:", length(zip_files)))
 
-extract_result <- extract_lghap_files(
-  zip_files = download_result$downloaded,
-  overwrite = F
+extract_result <- extract_zip_files(
+  zip_files = zip_files,
+  exdir = file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "extracted"),
+  overwrite = FALSE
 )
-
-message(
-  "\nDownload process completed. Files stored in: ",
-  download_result$download_dir
-)
-message("Extraction completed. Files stored in: ", extract_result$extract_dir)
+message("Extraction completed.")

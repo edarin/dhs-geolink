@@ -1,5 +1,6 @@
 source("requirements.R")
 
+
 #' Get parquet directory from environment
 #'
 #' Returns the parquet root directory specified via `.env`/environment variable.
@@ -61,4 +62,121 @@ load_env <- function() {
       call. = FALSE
     )
   }
+}
+
+#' Extract LGHAP and ERA5-Land archives
+#'
+#' Unzips LGHAP (AOD, PM2.5) and/or ERA5-Land archives. When `exdir = NULL`
+#' each archive is extracted into an `extracted/` subdirectory next to its
+#' source file (`LGHAP/extracted/` or `ERA5/extracted/`).
+#'
+#' @param zip_files Character vector of zip file paths to extract.
+#' @param exdir Directory where extracted contents should be written. If `NULL`
+#'   (default), uses `extracted/` next to each source file.
+#' @param overwrite Logical, whether to re-extract into existing folders.
+#' @return A named list with `extracted`, `skipped`, and `failed` archive paths.
+#' @export
+extract_zip_files <- function(
+  zip_files,
+  exdir = NULL,
+  overwrite = FALSE
+) {
+  extracted <- character()
+  skipped <- character()
+  failed <- character()
+
+  for (zip_file in zip_files) {
+    if (!file.exists(zip_file)) {
+      message("✗ Missing zip file: ", zip_file)
+      failed <- c(failed, zip_file)
+      next
+    }
+
+    out_dir <- if (!is.null(exdir)) {
+      exdir
+    } else {
+      file.path(dirname(zip_file), "extracted")
+    }
+    if (!dir.exists(out_dir)) {
+      dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+      message("Created directory: ", out_dir)
+    }
+
+    archive_name <- tools::file_path_sans_ext(basename(zip_file))
+    target_dir <- file.path(out_dir, archive_name)
+
+    unzip_info <- tryCatch(
+      utils::unzip(zip_file, list = TRUE),
+      error = function(e) {
+        message("✗ Failed to read zip contents: ", e$message)
+        NULL
+      }
+    )
+
+    if (
+      dir.exists(target_dir) &&
+        !is.null(unzip_info) &&
+        length(list.files(target_dir, all.files = TRUE, recursive = TRUE)) ==
+          nrow(unzip_info) &&
+        !overwrite
+    ) {
+      message("✓ Already extracted: ", basename(zip_file))
+      skipped <- c(skipped, zip_file)
+      next
+    }
+
+    if (!dir.exists(target_dir)) {
+      dir.create(target_dir, recursive = TRUE, showWarnings = FALSE)
+    }
+
+    message("Extracting: ", basename(zip_file), " -> ", target_dir)
+
+    ok <- tryCatch(
+      {
+        if (Sys.info()["sysname"] == "Windows") {
+          result <- system2(
+            "powershell",
+            args = sprintf(
+              "-NoProfile -Command \"Expand-Archive -Path '%s' -DestinationPath '%s' -Force\"",
+              zip_file,
+              target_dir
+            ),
+            stdout = FALSE,
+            stderr = FALSE
+          )
+          result == 0
+        } else {
+          result <- system2(
+            "unzip",
+            args = c("-q", "-o", shQuote(zip_file), "-d", shQuote(target_dir)),
+            stdout = FALSE,
+            stderr = FALSE
+          )
+          result == 0
+        }
+      },
+      error = function(e) {
+        message("  Falling back to R's unzip: ", e$message)
+        tryCatch(
+          {
+            utils::unzip(zip_file, exdir = target_dir)
+            TRUE
+          },
+          error = function(e2) {
+            message("✗ Failed to extract: ", e2$message)
+            FALSE
+          }
+        )
+      }
+    )
+
+    if (isTRUE(ok)) {
+      message("✓ Successfully extracted: ", basename(zip_file))
+      extracted <- c(extracted, zip_file)
+    } else {
+      failed <- c(failed, zip_file)
+    }
+  }
+
+  invisible(list(extracted = extracted, skipped = skipped, failed = failed))
 }
