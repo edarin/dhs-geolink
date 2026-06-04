@@ -349,10 +349,8 @@ log_msg(
 write(missing_gps_lines, dhs_log_path, append = TRUE)
 
 
-# Check if GPS inside country
-
 # Validate: GPS points fall within their expected country (+10 km buffer for DHS displacement)
-gps_pts <- gps_data_clean |>
+gps_data_clean <- gps_data_clean |>
   filter(
     !is.na(DHSID) &
       !is.na(LATNUM) &
@@ -360,11 +358,10 @@ gps_pts <- gps_data_clean |>
       !is.na(SurveyId) &
       LATNUM != 0 &
       LONGNUM != 0
-  ) |>
-  st_as_sf(coords = c("LONGNUM", "LATNUM"), crs = 4326, remove = FALSE)
+  )
 
 
-gps_pts <- gps_pts |>
+gps_data_clean <- gps_data_clean |>
   mutate(
     CCFIPS = ifelse(is.na(CCFIPS) & file_source == 'SNGE4BFL', 'SN', CCFIPS),
     CCFIPS = ifelse(CCFIPS == 'NG' & CountryName == 'Nigeria', 'NI', CCFIPS), # fix wrong CCFIPS code for Nigeria in SNGE4BFL dataset
@@ -379,7 +376,7 @@ gps_pts <- gps_pts |>
 
 
 # Flag points with missing CCFIPS code and save to a separate file for review, as they will be skipped in the country bounds check
-missing_fips <- gps_pts |> filter(is.na(CCFIPS))
+missing_fips <- gps_data_clean |> filter(is.na(CCFIPS))
 
 log_msg(
   nrow(missing_fips),
@@ -397,7 +394,75 @@ if (nrow(missing_fips) > 0) {
   )
 }
 
+gps_data_clean <- gps_data_clean |> filter(!is.na(CCFIPS))
+
+# check if CountryName is filled
+missing_country_name <- gps_data_clean |>
+  filter(is.na(CountryName)) |>
+  st_drop_geometry() |>
+  distinct(file_source, DHS_CountryCode, CCFIPS, DHSID)
+log_msg(
+  paste(
+    nrow(missing_country_name),
+    "GPS points have missing CountryName and will need to be reviewed manually"
+  ),
+  type = "WARNING"
+)
+
+if (nrow(missing_country_name) > 0) {
+  write.csv(
+    missing_country_name,
+    file.path(
+      Sys.getenv("DATA_OUT_FOLDER"),
+      "DHS",
+      "gps_missing_country_name.csv"
+    ),
+    row.names = FALSE
+  )
+}
+
+gps_data_clean <- gps_data_clean |> filter(!is.na(CountryName))
+
+# check for duplicates
+duplicates <- gps_data_clean |>
+  group_by(DHS_CountryCode, CountryName, file_source, DHSID) |>
+  filter(n() > 1) |>
+  ungroup()
+
+log_msg(
+  paste(
+    nrow(duplicates),
+    " GPS points have duplicate DHSID within the same country and file source and will need to be reviewed manually"
+  ),
+  type = "WARNING"
+)
+
+if (nrow(duplicates) > 0) {
+  write.csv(
+    duplicates |>
+      select(
+        DHS_CountryCode,
+        CountryName,
+        DHSID,
+        file_source
+      ),
+    file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS", "gps_duplicates.csv"),
+    row.names = FALSE
+  )
+}
+
+gps_data_clean <- gps_data_clean[
+  !duplicated(
+    gps_data_clean %>% select(DHS_CountryCode, CountryName, file_source, DHSID)
+  ),
+]
+
+# Check if GPS inside country
+
 # Load world shapefile for country bounds check
+gps_pts <- gps_data_clean |>
+  st_as_sf(coords = c("LONGNUM", "LATNUM"), crs = 4326, remove = FALSE)
+
 world <- world(
   resolution = 1,
   path = file.path(Sys.getenv("DATA_IN_FOLDER"), "world_shapefile")
@@ -498,37 +563,13 @@ log_msg(
   )
 )
 
-# check if CountryName is filled
-missing_country_name <- gps_flagged |>
-  filter(is.na(CountryName)) |>
-  st_drop_geometry() |>
-  distinct(file_source, DHS_CountryCode, CCFIPS, DHSID)
-log_msg(
-  paste(
-    nrow(missing_country_name),
-    " GPS points have missing CountryName and will need to be reviewed manually"
-  ),
-  type = "WARNING"
-)
-
-if (nrow(missing_country_name) > 0) {
-  write.csv(
-    missing_country_name,
-    file.path(
-      Sys.getenv("DATA_OUT_FOLDER"),
-      "DHS",
-      "gps_missing_country_name.csv"
-    ),
-    row.names = FALSE
-  )
-}
 
 # Save for next step (database initialization)
 saveRDS(
   gps_flagged |>
-    filter(!is.na(CountryName)) |>
     filter(in_country) |>
     st_drop_geometry() |>
-    select(-in_country),
+    select(-in_country) |>
+    st_drop_geometry(),
   file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS", "dhs_gps_cleaned.rds")
 )
