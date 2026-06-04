@@ -141,3 +141,16 @@ if (download && length(batch_requests) > 0) {
 } else {
   message("All grid points already on disk — nothing to download.")
 }
+
+# -- Extract from zip files and join back to clusters in the extraction/summarisation step (see scripts/03_extract_summarise/example.R) --
+
+era5_zip_files <- list.files(
+  output_dir,
+  pattern = "^era5_.*\\.zip$",
+  full.names = TRUE
+)
+extract_result <- extract_zip_files(
+  zip_files = era5_zip_files,
+  exdir = file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "extracted"),
+  overwrite = FALSE
+)
