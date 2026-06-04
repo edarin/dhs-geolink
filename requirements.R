@@ -16,7 +16,8 @@ packages <- c(
   "ncdf4",
   "zen4R",
   "exactextractr",
-  "ecmwfr"
+  "ecmwfr",
+  "data.table"
 )
 
 install_if_missing <- function(pkg) {
