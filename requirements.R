@@ -2,16 +2,21 @@ packages <- c(
   "remotes",
   "devtools",
   "tidyverse",
+  "dbplyr",
   "rdhs",
   "readstata13",
   "duckdb",
   "arrow",
   "sf",
+  "terra",
   "rnaturalearth",
   "rnaturalearthdata",
-  "rnaturalearthhires",
   "here",
-  "geodata"
+  "geodata",
+  "ncdf4",
+  "zen4R",
+  "exactextractr",
+  "ecmwfr"
 )
 
 install_if_missing <- function(pkg) {

@@ -1,0 +1,143 @@
+source("R/setup.R")
+source("R/ecmw_download.R")
+load_env()
+
+# ERA5-Land timeseries: 2m temperature and total precipitation at DHS cluster
+# locations. The CDS timeseries API returns the nearest 0.1-degree grid point
+# for each coordinate — one request per unique grid point (single location only).
+#
+# Buffer logic (mirrors buffer_psu from R/daily_master_template.R):
+#   Urban clusters -> 2 km buffer  -> typically 1 ERA5-Land grid point
+#   Rural clusters -> 10 km buffer -> typically 1-5 ERA5-Land grid points
+# All grid points within the buffer are requested; their time series are averaged
+# in the extraction step.
+#
+# Strategy:
+#   1. Load cluster coordinates + urban/rural classification from parquet
+#   2. For each cluster, find all 0.1-degree ERA5-Land grid points within its buffer
+#      using an area-intersection check over a local 5x5 candidate grid
+#   3. Deduplicate grid points across all clusters
+#   4. One CDS request per unique grid point (full 1985-2024 daily range)
+#   5. Submit as a batch of up to 20 concurrent jobs via wf_request_batch()
+#
+# Output: ERA5/timeseries/era5_{lat}_{lon}.csv  (one file per unique grid point)
+# Join back to clusters via cluster_era5_gridpoint_map.parquet (many-to-many)
+
+download <- TRUE
+
+# --- Configuration -----------------------------------------------------------
+
+date_start <- "1980-01-01"
+date_end <- "2025-12-31"
+
+variables <- c("2m_temperature", "total_precipitation")
+
+output_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5")
+dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
+
+# CDS personal access token — store as ECMWF_API_KEY in your .env
+wf_set_key(key = Sys.getenv("ECMWF_API_KEY"))
+
+# --- Load cluster coordinates and find buffer grid points -------------------
+
+clusters <- read_parquet(
+  file.path(
+    Sys.getenv("DATA_OUT_FOLDER"),
+    "dhs_geolink_db",
+    "psu_metadata.parquet"
+  )
+) |>
+  select(file_source, DHSID, LATNUM, LONGNUM, URBAN_RURA) |>
+  mutate(buffer_m = ifelse(URBAN_RURA == "U", 2000, 10000))
+
+
+cluster_grid_map <- build_cluster_grid_map(clusters)
+
+# Save many-to-many cluster-to-gridpoint mapping for the extraction step
+write_parquet(
+  cluster_grid_map,
+  file.path(
+    Sys.getenv("DATA_OUT_FOLDER"),
+    "dhs_geolink_db",
+    "psu_era5_gridpoint_map.parquet"
+  )
+)
+
+# --- Build batch request list ------------------------------------------------
+
+cluster_grid_map_dedup <- cluster_grid_map |>
+  distinct(lat_snap, lon_snap)
+
+message(sprintf(
+  "%d unique grid points to request from CDS compared to %d total points across all clusters (avg %.1f grid points/cluster).",
+  nrow(cluster_grid_map_dedup),
+  nrow(cluster_grid_map),
+  nrow(cluster_grid_map_dedup) / nrow(clusters)
+))
+
+base_request <- list(
+  dataset_short_name = "reanalysis-era5-land-timeseries",
+  variable = variables,
+  location = list(latitude = 0, longitude = 0), # dynamic
+  date = sprintf("%s/%s", date_start, date_end),
+  data_format = "csv",
+  target = "placeholder.csv"
+)
+
+era5_request <- wf_archetype(
+  base_request,
+  dynamic_fields = c("location", "target")
+)
+
+# Check which files already exist to avoid redundant downloads (e.g. from previous runs)
+target_files <- lat_lon_to_name(
+  cluster_grid_map_dedup$lat_snap,
+  cluster_grid_map_dedup$lon_snap
+)
+
+existing_files <- list.files(output_dir, pattern = "^era5_.*\\.csv$")
+
+cluster_grid_map_dedup_to_request <- cluster_grid_map_dedup |>
+  mutate(
+    target_file = lat_lon_to_name(lat_snap, lon_snap),
+    to_request = !(target_file %in%
+      existing_files)
+  ) |>
+  filter(to_request)
+
+message(sprintf(
+  "%d requests to submit (%d already on disk).",
+  nrow(cluster_grid_map_dedup_to_request),
+  nrow(cluster_grid_map_dedup) - nrow(cluster_grid_map_dedup_to_request)
+))
+
+# Build one request per unique grid point, skipping those already on disk
+batch_requests <- Map(
+  function(lat, lon, target_file) {
+    era5_request(
+      location = list(latitude = lat, longitude = lon),
+      target = target_file
+    )
+  },
+  cluster_grid_map_dedup_to_request$lat_snap,
+  cluster_grid_map_dedup_to_request$lon_snap,
+  cluster_grid_map_dedup_to_request$target_file
+)
+
+# --- Download ----------------------------------------------------------------
+
+if (download && length(batch_requests) > 0) {
+  wf_request_batch(
+    request_list = batch_requests[1],
+    path = output_dir,
+    workers = 1
+  )
+  message(sprintf(
+    "\nERA5-Land timeseries download complete.\nFiles in: %s",
+    output_dir
+  ))
+} else if (!download) {
+  message("Skipping download. Set download=TRUE to enable.")
+} else {
+  message("All grid points already on disk — nothing to download.")
+}
