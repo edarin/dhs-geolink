@@ -32,6 +32,9 @@ get_parquet_dir <- function() {
 #' #' # If .env file is missing, load_env() will throw an error:
 #' # load_env() # Error: No .env file found. Please create one with DATA_IN_FOLDER defined.
 
+#' Load environment variables
+#' Reads the .env file and sets environment variables. Must be called before any other function that relies on environment variables.
+#' @return NULL. Environment variables are set as a side effect.
 load_env <- function() {
   env_file <- ".env"
   if (file.exists(env_file)) {
