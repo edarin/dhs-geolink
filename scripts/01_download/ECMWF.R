@@ -23,6 +23,7 @@ load_env()
 # Output: ERA5/timeseries/era5_{lat}_{lon}.csv  (one file per unique grid point)
 # Join back to clusters via cluster_era5_gridpoint_map.parquet (many-to-many)
 
+create_map_cluster_grid <- F
 download <- TRUE
 
 # --- Configuration -----------------------------------------------------------
@@ -50,18 +51,30 @@ clusters <- read_parquet(
   select(file_source, DHSID, LATNUM, LONGNUM, URBAN_RURA) |>
   mutate(buffer_m = ifelse(URBAN_RURA == "U", 2000, 10000))
 
+#--- Build cluster-to-gridpoint mapping ------------------------------------------------
 
-cluster_grid_map <- build_cluster_grid_map(clusters)
-
-# Save many-to-many cluster-to-gridpoint mapping for the extraction step
-write_parquet(
-  cluster_grid_map,
-  file.path(
-    Sys.getenv("DATA_OUT_FOLDER"),
-    "dhs_geolink_db",
-    "psu_era5_gridpoint_map.parquet"
+if (create_map_cluster_grid) {
+  message("Building cluster-to-gridpoint mapping...")
+  cluster_grid_map <- build_cluster_grid_map(clusters)
+  write_parquet(
+    cluster_grid_map,
+    file.path(
+      Sys.getenv("DATA_OUT_FOLDER"),
+      "dhs_geolink_db",
+      "psu_era5_gridpoint_map.parquet"
+    )
   )
-)
+} else {
+  message("Loading existing cluster-to-gridpoint mapping from parquet...")
+  cluster_grid_map <- read_parquet(
+    file.path(
+      Sys.getenv("DATA_OUT_FOLDER"),
+      "dhs_geolink_db",
+      "psu_era5_gridpoint_map.parquet"
+    )
+  )
+}
+
 
 # --- Build batch request list ------------------------------------------------
 
