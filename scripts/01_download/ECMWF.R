@@ -95,47 +95,64 @@ target_files <- lat_lon_to_name(
   cluster_grid_map_dedup$lon_snap
 )
 
-existing_files <- list.files(output_dir, pattern = "^era5_.*\\.csv$")
-
-cluster_grid_map_dedup_to_request <- cluster_grid_map_dedup |>
-  mutate(
-    target_file = lat_lon_to_name(lat_snap, lon_snap),
-    to_request = !(target_file %in%
-      existing_files)
-  ) |>
-  filter(to_request)
-
-message(sprintf(
-  "%d requests to submit (%d already on disk).",
-  nrow(cluster_grid_map_dedup_to_request),
-  nrow(cluster_grid_map_dedup) - nrow(cluster_grid_map_dedup_to_request)
-))
-
-# Build one request per unique grid point, skipping those already on disk
-batch_requests <- Map(
-  function(lat, lon, target_file) {
-    era5_request(
-      location = list(latitude = lat, longitude = lon),
-      target = target_file
-    )
-  },
-  cluster_grid_map_dedup_to_request$lat_snap,
-  cluster_grid_map_dedup_to_request$lon_snap,
-  cluster_grid_map_dedup_to_request$target_file
-)
 
 # --- Download ----------------------------------------------------------------
 
-if (download && length(batch_requests) > 0) {
-  wf_request_batch(
-    request_list = batch_requests[1],
-    path = output_dir,
-    workers = 1
-  )
+build_pending_requests <- function() {
+  existing <- list.files(output_dir, pattern = "^era5_.*\\.csv$")
+  pending <- cluster_grid_map_dedup |>
+    mutate(target_file = lat_lon_to_name(lat_snap, lon_snap)) |>
+    filter(!(target_file %in% existing))
   message(sprintf(
-    "\nERA5-Land timeseries download complete.\nFiles in: %s",
-    output_dir
+    "%d requests to submit (%d already on disk).",
+    nrow(pending),
+    nrow(cluster_grid_map_dedup) - nrow(pending)
   ))
+  Map(
+    function(lat, lon, target_file) {
+      era5_request(
+        location = list(latitude = lat, longitude = lon),
+        target = target_file
+      )
+    },
+    pending$lat_snap,
+    pending$lon_snap,
+    pending$target_file
+  )
+}
+
+if (download) {
+  retry_n <- 10
+  for (attempt in seq_len(retry_n)) {
+    pending <- build_pending_requests()
+    if (length(pending) == 0) {
+      message("All grid points already on disk — nothing to download.")
+      break
+    }
+    message(sprintf("Attempt %d.", attempt))
+    tryCatch(
+      {
+        wf_request_batch(
+          request_list = pending,
+          path = output_dir,
+          workers = 1
+        )
+        break # success
+      },
+      error = function(e) {
+        if (attempt < retry_n) {
+          message(sprintf(
+            "Attempt %d failed, retrying in 60s...\n%s",
+            attempt,
+            conditionMessage(e)
+          ))
+          Sys.sleep(60)
+        } else {
+          stop(e)
+        }
+      }
+    )
+  }
 } else if (!download) {
   message("Skipping download. Set download=TRUE to enable.")
 } else {
