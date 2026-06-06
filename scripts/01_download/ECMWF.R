@@ -129,8 +129,7 @@ build_pending_requests <- function() {
   existing <- gsub("\\.zip$", "\\1.csv", existing)
   pending <- cluster_grid_map_dedup |>
     mutate(target_file = lat_lon_to_name(lat_snap, lon_snap)) |>
-    filter(!(target_file %in% existing)) |>
-    slice(1:4)
+    filter(!(target_file %in% existing))
   message(sprintf(
     "%d requests to submit (%d already on disk).",
     nrow(pending),
@@ -152,7 +151,7 @@ build_pending_requests <- function() {
 
 if (download) {
   plan(multisession, workers = 4)
-  retry_n <- 1
+  retry_n <- 10
   pending <- build_pending_requests()
   if (length(pending) == 0) {
     message("All grid points already on disk — nothing to download.")
@@ -160,9 +159,10 @@ if (download) {
     chunks <- split(pending, cut(seq_along(pending), 4, labels = FALSE))
     future_lapply(seq_along(chunks), function(i) {
       for (attempt in seq_len(retry_n)) {
+        Sys.setenv(ecmwfr_PAT = keys[i])
+
         tryCatch(
           {
-            wf_set_key(users[[i]], keys[[i]])
             wf_request_batch(
               request_list = chunks[[i]],
               path = output_dir,
@@ -194,6 +194,7 @@ if (download) {
   message("All grid points already on disk — nothing to download.")
 }
 
+
 # -- Extract from zip files and join back to clusters in the extraction/summarisation step (see scripts/03_extract_summarise/example.R) --
 
 era5_zip_files <- list.files(
@@ -201,8 +202,9 @@ era5_zip_files <- list.files(
   pattern = "^era5_.*\\.zip$",
   full.names = TRUE
 )
-extract_result <- extract_zip_files(
-  zip_files = era5_zip_files,
+extract_result <- future_lapply(
+  era5_zip_files,
+  extract_zip_files,
   exdir = file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "extracted"),
   overwrite = FALSE
 )
