@@ -44,21 +44,12 @@ users <- c(
   Sys.getenv("ECMWF_USER_3"),
   Sys.getenv("ECMWF_USER_4")
 )
-wf_set_key(
-  user = users[1],
-  key = Sys.getenv("ECMWF_API_KEY_1")
-)
-wf_set_key(
-  user = users[2],
-  key = Sys.getenv("ECMWF_API_KEY_2")
-)
-wf_set_key(
-  user = users[3],
-  key = Sys.getenv("ECMWF_API_KEY_3")
-)
-wf_set_key(
-  user = users[4],
-  key = Sys.getenv("ECMWF_API_KEY_4")
+
+keys <- c(
+  Sys.getenv("ECMWF_API_KEY_1"),
+  Sys.getenv("ECMWF_API_KEY_2"),
+  Sys.getenv("ECMWF_API_KEY_3"),
+  Sys.getenv("ECMWF_API_KEY_4")
 )
 
 # --- Load cluster coordinates and find buffer grid points -------------------
@@ -138,13 +129,14 @@ build_pending_requests <- function() {
   existing <- gsub("\\.zip$", "\\1.csv", existing)
   pending <- cluster_grid_map_dedup |>
     mutate(target_file = lat_lon_to_name(lat_snap, lon_snap)) |>
-    filter(!(target_file %in% existing))
+    filter(!(target_file %in% existing)) |>
+    slice(1:4)
   message(sprintf(
     "%d requests to submit (%d already on disk).",
     nrow(pending),
     nrow(cluster_grid_map_dedup) - nrow(pending)
   ))
-  Map(
+  df <- Map(
     function(lat, lon, target_file) {
       era5_request(
         location = list(latitude = lat, longitude = lon),
@@ -155,11 +147,12 @@ build_pending_requests <- function() {
     pending$lon_snap,
     pending$target_file
   )
+  return(df)
 }
 
 if (download) {
   plan(multisession, workers = 4)
-  retry_n <- 10
+  retry_n <- 1
   pending <- build_pending_requests()
   if (length(pending) == 0) {
     message("All grid points already on disk — nothing to download.")
@@ -169,6 +162,7 @@ if (download) {
       for (attempt in seq_len(retry_n)) {
         tryCatch(
           {
+            wf_set_key(users[[i]], keys[[i]])
             wf_request_batch(
               request_list = chunks[[i]],
               path = output_dir,
@@ -181,7 +175,9 @@ if (download) {
             if (attempt < retry_n) {
               message(sprintf(
                 "Chunk %d attempt %d failed, retrying in 60s...\n%s",
-                i, attempt, conditionMessage(e)
+                i,
+                attempt,
+                conditionMessage(e)
               ))
               Sys.sleep(60)
             } else {
