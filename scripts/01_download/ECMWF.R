@@ -138,7 +138,8 @@ target_files <- lat_lon_to_name(
 # --- Download ----------------------------------------------------------------
 
 build_pending_requests <- function() {
-  existing <- list.files(output_dir, pattern = "^era5_.*\\.csv$")
+  existing <- list.files(output_dir, pattern = "^era5_.*\\.zip$")
+  existing <- gsub("\\.zip$", "\\1.csv", existing)
   pending <- cluster_grid_map_dedup |>
     mutate(target_file = lat_lon_to_name(lat_snap, lon_snap)) |>
     filter(!(target_file %in% existing))
