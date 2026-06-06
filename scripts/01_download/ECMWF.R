@@ -46,23 +46,19 @@ users <- c(
 )
 wf_set_key(
   user = users[1],
-  key = Sys.getenv("ECMWF_API_KEY_1"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_1")
 )
 wf_set_key(
   user = users[2],
-  key = Sys.getenv("ECMWF_API_KEY_2"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_2")
 )
 wf_set_key(
   user = users[3],
-  key = Sys.getenv("ECMWF_API_KEY_3"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_3")
 )
 wf_set_key(
   user = users[4],
-  key = Sys.getenv("ECMWF_API_KEY_4"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_4")
 )
 
 # --- Load cluster coordinates and find buffer grid points -------------------
