@@ -18,7 +18,9 @@ packages <- c(
   "exactextractr",
   "ecmwfr",
   "data.table",
-  "devtools"
+  "devtools",
+  "future",
+  "furrr"
 )
 
 install_if_missing <- function(pkg) {
