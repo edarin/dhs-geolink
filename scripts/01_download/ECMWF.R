@@ -36,8 +36,34 @@ variables <- c("2m_temperature", "total_precipitation")
 output_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5")
 dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
 
-# CDS personal access token — store as ECMWF_API_KEY in your .env
-wf_set_key(key = Sys.getenv("ECMWF_API_KEY"))
+# CDS credentials — store UIDs and API tokens in your .env as
+#   ECMWF_USER_1/2/3 (numeric CDS UIDs) and ECMWF_API_KEY_1/2/3
+users <- c(
+  Sys.getenv("ECMWF_USER_1"),
+  Sys.getenv("ECMWF_USER_2"),
+  Sys.getenv("ECMWF_USER_3"),
+  Sys.getenv("ECMWF_USER_4")
+)
+wf_set_key(
+  user = users[1],
+  key = Sys.getenv("ECMWF_API_KEY_1"),
+  service = "cds"
+)
+wf_set_key(
+  user = users[2],
+  key = Sys.getenv("ECMWF_API_KEY_2"),
+  service = "cds"
+)
+wf_set_key(
+  user = users[3],
+  key = Sys.getenv("ECMWF_API_KEY_3"),
+  service = "cds"
+)
+wf_set_key(
+  user = users[4],
+  key = Sys.getenv("ECMWF_API_KEY_4"),
+  service = "cds"
+)
 
 # --- Load cluster coordinates and find buffer grid points -------------------
 
@@ -135,6 +161,7 @@ build_pending_requests <- function() {
 }
 
 if (download) {
+  plan(multisession, workers = 4)
   retry_n <- 10
   for (attempt in seq_len(retry_n)) {
     pending <- build_pending_requests()
@@ -143,13 +170,17 @@ if (download) {
       break
     }
     message(sprintf("Attempt %d.", attempt))
+    chunks <- split(pending, cut(seq_along(pending), 4, labels = FALSE))
     tryCatch(
       {
-        wf_request_batch(
-          request_list = pending,
-          path = output_dir,
-          workers = 1
-        )
+        future_walk(seq_along(chunks), function(i) {
+          wf_request_batch(
+            request_list = chunks[[i]],
+            path = output_dir,
+            workers = 20,
+            user = users[[i]]
+          )
+        })
         break # success
       },
       error = function(e) {
