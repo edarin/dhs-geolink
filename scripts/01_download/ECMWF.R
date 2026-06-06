@@ -46,23 +46,19 @@ users <- c(
 )
 wf_set_key(
   user = users[1],
-  key = Sys.getenv("ECMWF_API_KEY_1"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_1")
 )
 wf_set_key(
   user = users[2],
-  key = Sys.getenv("ECMWF_API_KEY_2"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_2")
 )
 wf_set_key(
   user = users[3],
-  key = Sys.getenv("ECMWF_API_KEY_3"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_3")
 )
 wf_set_key(
   user = users[4],
-  key = Sys.getenv("ECMWF_API_KEY_4"),
-  service = "cds"
+  key = Sys.getenv("ECMWF_API_KEY_4")
 )
 
 # --- Load cluster coordinates and find buffer grid points -------------------
@@ -138,7 +134,8 @@ target_files <- lat_lon_to_name(
 # --- Download ----------------------------------------------------------------
 
 build_pending_requests <- function() {
-  existing <- list.files(output_dir, pattern = "^era5_.*\\.csv$")
+  existing <- list.files(output_dir, pattern = "^era5_.*\\.zip$")
+  existing <- gsub("\\.zip$", "\\1.csv", existing)
   pending <- cluster_grid_map_dedup |>
     mutate(target_file = lat_lon_to_name(lat_snap, lon_snap)) |>
     filter(!(target_file %in% existing))
