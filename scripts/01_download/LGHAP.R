@@ -45,8 +45,8 @@ if (download) {
 
 message(paste("Files to extract:", length(zip_files)))
 plan(multisession, workers = 4)
-extract_result <- lapply(
-  zip_files[1:5],
+extract_result <- future_lapply(
+  zip_files,
   extract_zip_files,
   exdir = file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "extracted"),
   overwrite = FALSE
