@@ -163,39 +163,37 @@ build_pending_requests <- function() {
 if (download) {
   plan(multisession, workers = 4)
   retry_n <- 10
-  for (attempt in seq_len(retry_n)) {
-    pending <- build_pending_requests()
-    if (length(pending) == 0) {
-      message("All grid points already on disk — nothing to download.")
-      break
-    }
-    message(sprintf("Attempt %d.", attempt))
+  pending <- build_pending_requests()
+  if (length(pending) == 0) {
+    message("All grid points already on disk — nothing to download.")
+  } else {
     chunks <- split(pending, cut(seq_along(pending), 4, labels = FALSE))
-    tryCatch(
-      {
-        future_walk(seq_along(chunks), function(i) {
-          wf_request_batch(
-            request_list = chunks[[i]],
-            path = output_dir,
-            workers = 20,
-            user = users[[i]]
-          )
-        })
-        break # success
-      },
-      error = function(e) {
-        if (attempt < retry_n) {
-          message(sprintf(
-            "Attempt %d failed, retrying in 60s...\n%s",
-            attempt,
-            conditionMessage(e)
-          ))
-          Sys.sleep(60)
-        } else {
-          stop(e)
-        }
+    future_lapply(seq_along(chunks), function(i) {
+      for (attempt in seq_len(retry_n)) {
+        tryCatch(
+          {
+            wf_request_batch(
+              request_list = chunks[[i]],
+              path = output_dir,
+              workers = 20,
+              user = users[[i]]
+            )
+            break # success
+          },
+          error = function(e) {
+            if (attempt < retry_n) {
+              message(sprintf(
+                "Chunk %d attempt %d failed, retrying in 60s...\n%s",
+                i, attempt, conditionMessage(e)
+              ))
+              Sys.sleep(60)
+            } else {
+              stop(e)
+            }
+          }
+        )
       }
-    )
+    })
   }
 } else if (!download) {
   message("Skipping download. Set download=TRUE to enable.")

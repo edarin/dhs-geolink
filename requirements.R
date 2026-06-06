@@ -20,6 +20,7 @@ packages <- c(
   "data.table",
   "devtools",
   "future",
+  "future.apply",
   "furrr"
 )
 
