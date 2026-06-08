@@ -156,19 +156,22 @@ if (download) {
   if (length(pending) == 0) {
     message("All grid points already on disk — nothing to download.")
   } else {
-    chunks <- split(pending, cut(seq_along(pending), 4, labels = FALSE))
+    chunk_size <- 500
+    chunks <- split(pending, ceiling(seq_along(pending) / chunk_size + 1))
+    n_keys <- length(keys)
     future_lapply(seq_along(chunks), function(i) {
+      key_idx <- (i - 1) %% n_keys + 1
+      Sys.setenv(ecmwfr_PAT = keys[key_idx])
       for (attempt in seq_len(retry_n)) {
-        Sys.setenv(ecmwfr_PAT = keys[i])
-
         tryCatch(
           {
             wf_request_batch(
               request_list = chunks[[i]],
               path = output_dir,
               workers = 20,
-              user = users[[i]]
+              user = users[[key_idx]]
             )
+            Sys.sleep(1)
             break # success
           },
           error = function(e) {
