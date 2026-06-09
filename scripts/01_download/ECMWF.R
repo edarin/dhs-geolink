@@ -150,15 +150,15 @@ build_pending_requests <- function() {
 }
 
 if (download) {
-  plan(multisession, workers = 4)
+  n_keys <- length(keys)
+  plan(multisession, workers = n_keys)
   retry_n <- 10
   pending <- build_pending_requests()
   if (length(pending) == 0) {
     message("All grid points already on disk — nothing to download.")
   } else {
-    chunk_size <- 500
+    chunk_size <- 400
     chunks <- split(pending, ceiling(seq_along(pending) / chunk_size + 1))
-    n_keys <- length(keys)
     future_lapply(seq_along(chunks), function(i) {
       key_idx <- (i - 1) %% n_keys + 1
       Sys.setenv(ecmwfr_PAT = keys[key_idx])
@@ -171,7 +171,7 @@ if (download) {
               workers = 20,
               user = users[[key_idx]]
             )
-            Sys.sleep(1)
+            Sys.sleep(10)
             break # success
           },
           error = function(e) {
