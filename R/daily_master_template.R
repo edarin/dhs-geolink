@@ -67,7 +67,11 @@ extract_day <- function(nc_file, psu, date = NA) {
   bbox <- ext(psu) + 0.5 # add small buffer to ensure coverage
 
   r <- crop(
-    terra::rast(nc_file, drivers = "NETCDF", guessCRS = TRUE),
+    if (inherits(nc_file, "SpatRaster")) {
+      nc_file
+    } else {
+      terra::rast(nc_file, drivers = "NETCDF", guessCRS = TRUE)
+    },
     bbox
   )
   vals <- exactextractr::exact_extract(

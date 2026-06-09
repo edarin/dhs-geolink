@@ -138,8 +138,7 @@ download_lghap_files <- function(
   timeout = 1800,
   max_retries = 3
 ) {
-  data_in_folder <- get_data_in_folder()
-  lghap_dir <- file.path(data_in_folder, "LGHAP")
+  lghap_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP")
 
   if (!dir.exists(lghap_dir)) {
     dir.create(lghap_dir, recursive = TRUE, showWarnings = FALSE)
@@ -235,4 +234,177 @@ download_lghap_files <- function(
     failed = failed,
     download_dir = lghap_dir
   ))
+}
+
+#' Parse variable, year, and month from an LGHAP zip filename
+#'
+#' @param zip_name Filename like "LGHAP.Global_AOD.D001.M202301.zip"
+#' @return Named list with `var`, `year`, `month`, `year_month`
+#' @export
+parse_lghap_zip_name <- function(zip_name) {
+  var <- regmatches(zip_name, regexpr("(AOD|PM25)", zip_name))
+  ym  <- sub("^M", "", regmatches(zip_name, regexpr("M\\d{6}", zip_name)))
+  list(
+    var        = var,
+    year       = substr(ym, 1, 4),
+    month      = substr(ym, 5, 6),
+    year_month = ym
+  )
+}
+
+#' Verify an LGHAP zip contains the expected number of daily NetCDF files
+#'
+#' Reads only the zip central directory (fast, no decompression) and checks
+#' that the number of `.nc` entries matches the days in the archive's month.
+#'
+#' @param zip_path Path to the zip file.
+#' @return Logical TRUE if count matches, FALSE otherwise.
+#' @export
+verify_lghap_zip_count <- function(zip_path) {
+  parsed       <- parse_lghap_zip_name(basename(zip_path))
+  expected     <- as.integer(
+    days_in_month(as.Date(paste0(parsed$year, "-", parsed$month, "-01")))
+  )
+
+  zip_info <- tryCatch(
+    utils::unzip(zip_path, list = TRUE),
+    error = function(e) { message("  Cannot read zip: ", e$message); NULL }
+  )
+  if (is.null(zip_info)) return(FALSE)
+
+  nc_count <- sum(grepl("\\.nc$", zip_info$Name, ignore.case = TRUE))
+
+  if (nc_count == expected) {
+    message(sprintf("  Verified: %s — %d/%d daily files", basename(zip_path), nc_count, expected))
+    TRUE
+  } else {
+    message(sprintf("  WARNING: %s — expected %d files, found %d", basename(zip_path), expected, nc_count))
+    FALSE
+  }
+}
+
+#' Extract a single LGHAP zip into a directory
+#'
+#' @param zip_path  Path to the zip file.
+#' @param extract_dir Directory to extract into (created if absent).
+#' @return Logical TRUE on success, FALSE on failure.
+#' @export
+extract_single_lghap_zip <- function(zip_path, extract_dir) {
+  if (!dir.exists(extract_dir)) {
+    dir.create(extract_dir, recursive = TRUE, showWarnings = FALSE)
+  }
+
+  message("  Extracting: ", basename(zip_path))
+
+  ok <- tryCatch(
+    {
+      if (Sys.info()["sysname"] == "Windows") {
+        res <- system2(
+          "powershell",
+          args = sprintf(
+            "-NoProfile -Command \"Expand-Archive -Path '%s' -DestinationPath '%s' -Force\"",
+            zip_path, extract_dir
+          ),
+          stdout = FALSE, stderr = FALSE
+        )
+        res == 0
+      } else {
+        res <- system2(
+          "unzip",
+          args = c("-q", "-o", shQuote(zip_path), "-d", shQuote(extract_dir)),
+          stdout = FALSE, stderr = FALSE
+        )
+        res == 0
+      }
+    },
+    error = function(e) {
+      message("  Falling back to R unzip: ", e$message)
+      tryCatch(
+        { utils::unzip(zip_path, exdir = extract_dir); TRUE },
+        error = function(e2) { message("  Failed: ", e2$message); FALSE }
+      )
+    }
+  )
+
+  if (isTRUE(ok)) message("  Extracted to: ", extract_dir) else message("  Failed to extract: ", basename(zip_path))
+  isTRUE(ok)
+}
+
+#' Delete extracted LGHAP NetCDF files and their directory
+#'
+#' @param extract_dir Path to the directory containing extracted nc files.
+#' @export
+cleanup_lghap_extracted <- function(extract_dir) {
+  if (!dir.exists(extract_dir)) return(invisible(NULL))
+  nc_files <- list.files(extract_dir, pattern = "\\.nc$", full.names = TRUE, recursive = TRUE)
+  if (length(nc_files) > 0) {
+    file.remove(nc_files)
+    message("  Deleted ", length(nc_files), " nc files from: ", basename(extract_dir))
+  }
+  unlink(extract_dir, recursive = TRUE)
+  message("  Removed directory: ", extract_dir)
+  invisible(NULL)
+}
+
+#' Write a per-zip completion log file
+#'
+#' Called by each worker when it finishes. Writes a plain-text file to
+#' `logs_dir/{zip_stem}.log` with a structured header followed by the
+#' detailed trace lines. Because each zip has a unique filename there is
+#' no write collision between parallel workers.
+#'
+#' @param logs_dir    Directory that holds per-zip log files.
+#' @param zip_name    Zip filename (basename only).
+#' @param var         Variable (AOD or PM25).
+#' @param year_month  6-digit year-month string.
+#' @param expected_days Expected number of daily files in the zip.
+#' @param nc_found    Actual nc file count found in the zip.
+#' @param status      One of: processed, failed_verify, failed_extract,
+#'   failed_process.
+#' @param n_rows      Total rows written across all countries (NA if failed).
+#' @param log_lines   Character vector of trace lines collected during processing.
+#' @return Invisibly, the path of the written log file.
+#' @export
+write_lghap_log <- function(
+  logs_dir, zip_name, var, year_month,
+  expected_days, nc_found, status,
+  n_rows = NA_integer_, log_lines = character()
+) {
+  dir.create(logs_dir, showWarnings = FALSE, recursive = TRUE)
+  log_path <- file.path(
+    logs_dir,
+    paste0(tools::file_path_sans_ext(zip_name), ".log")
+  )
+  header <- c(
+    paste0("zip: ",           zip_name),
+    paste0("var: ",           var),
+    paste0("year_month: ",    year_month),
+    paste0("expected_days: ", expected_days),
+    paste0("nc_found: ",      nc_found),
+    paste0("status: ",        status),
+    paste0("n_rows: ",        if (is.na(n_rows)) "NA" else as.character(n_rows)),
+    paste0("timestamp: ",     format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+    "---"
+  )
+  writeLines(c(header, log_lines), log_path)
+  invisible(log_path)
+}
+
+#' Check whether an LGHAP zip has already been successfully processed
+#'
+#' Reads the per-zip log file written by `write_lghap_log` and checks
+#' for `status: processed` in the header.
+#'
+#' @param logs_dir Directory that holds per-zip log files.
+#' @param zip_name Zip filename (basename only).
+#' @return Logical TRUE if the zip's log file exists and records "processed".
+#' @export
+is_lghap_zip_processed <- function(logs_dir, zip_name) {
+  log_path <- file.path(
+    logs_dir,
+    paste0(tools::file_path_sans_ext(zip_name), ".log")
+  )
+  if (!file.exists(log_path)) return(FALSE)
+  lines <- tryCatch(readLines(log_path, warn = FALSE), error = function(e) character())
+  any(lines == "status: processed")
 }
