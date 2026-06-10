@@ -285,8 +285,12 @@ if (length(to_process) > 0) {
       } else {
         log("[%s] keeping extracted files for retry/inspection", zip_name)
       }
-
-      extract_ok <- ifelse(total_rows == nrow(dhs) * expected_days * 3, T, F)
+      expected_clusters <- sum(vapply(psu_buffered_list, nrow, integer(1L)))
+      extract_ok <- ifelse(
+        total_rows == expected_clusters * expected_days * 3,
+        T,
+        F
+      )
       if (!extract_ok) {
         log(
           "[%s] WARNING: expected %d total rows, but wrote %d",
@@ -298,7 +302,7 @@ if (length(to_process) > 0) {
 
       status <- if (isTRUE(process_ok) & extract_ok) {
         "processed"
-        rm
+        file.remove(zip_path)
       } else {
         "failed_process"
       }
