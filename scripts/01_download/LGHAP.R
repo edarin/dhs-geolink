@@ -227,7 +227,7 @@ if (length(to_process) > 0) {
           country_days <- vector("list", length(countries))
           names(country_days) <- countries
 
-          for (nc_file in nc_files[1:2]) {
+          for (nc_file in nc_files) {
             date_str <- regmatches(
               basename(nc_file),
               regexpr("A\\d{8}", basename(nc_file))
@@ -235,7 +235,7 @@ if (length(to_process) > 0) {
             date <- as.Date(sub("A", "", date_str), format = "%Y%m%d")
             r <- terra::rast(nc_file, drivers = "NETCDF", guessCRS = TRUE)
 
-            for (country in countries[1:5]) {
+            for (country in countries) {
               country_days[[country]] <- c(
                 country_days[[country]],
                 list(extract_day(r, psu_buffered_list[[country]], date))
@@ -248,7 +248,7 @@ if (length(to_process) > 0) {
           monthly_dir <- file.path(monthly_base, paste0("lghap_", var))
           dir.create(monthly_dir, showWarnings = FALSE, recursive = TRUE)
 
-          for (country in countries[1:5]) {
+          for (country in countries) {
             day_results <- dplyr::bind_rows(country_days[[country]]) |>
               dplyr::mutate(variable = var, country = country) |>
               dplyr::select(
@@ -270,6 +270,7 @@ if (length(to_process) > 0) {
             )
             total_rows <- total_rows + nrow(day_results)
           }
+
           TRUE
         },
         error = function(e) {
@@ -285,12 +286,33 @@ if (length(to_process) > 0) {
         log("[%s] keeping extracted files for retry/inspection", zip_name)
       }
 
-      status <- if (isTRUE(process_ok)) "processed" else "failed_process"
+      extract_ok <- ifelse(total_rows == nrow(dhs) * expected_days * 3, T, F)
+      if (!extract_ok) {
+        log(
+          "[%s] WARNING: expected %d total rows, but wrote %d",
+          zip_name,
+          nrow(dhs) * expected_days * 3,
+          total_rows
+        )
+      }
+
+      status <- if (isTRUE(process_ok) & extract_ok) {
+        "processed"
+        rm
+      } else {
+        "failed_process"
+      }
       log("[%s] %s — %d rows written", zip_name, status, total_rows)
+      dir.create(
+        file.path(logs_dir, status),
+        showWarnings = FALSE,
+        recursive = TRUE
+      )
 
       # Write log file — immediately visible on the filesystem
+
       write_lghap_log(
-        logs_dir,
+        file.path(logs_dir, status),
         zip_name,
         var,
         year_month,
