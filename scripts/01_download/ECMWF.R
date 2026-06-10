@@ -157,7 +157,7 @@ if (download) {
   if (length(pending) == 0) {
     message("All grid points already on disk — nothing to download.")
   } else {
-    chunk_size <- 300
+    chunk_size <- 200
     chunks <- split(pending, ceiling(seq_along(pending) / chunk_size + 1))
     future_lapply(seq_along(chunks), function(i) {
       key_idx <- (i - 1) %% n_keys + 1
@@ -171,7 +171,7 @@ if (download) {
               workers = 20,
               user = users[[key_idx]]
             )
-            Sys.sleep(10)
+            Sys.sleep(100)
             break # success
           },
           error = function(e) {
