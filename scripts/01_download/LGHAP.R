@@ -295,14 +295,14 @@ if (length(to_process) > 0) {
         log(
           "[%s] WARNING: expected %d total rows, but wrote %d",
           zip_name,
-          nrow(dhs) * expected_days * 3,
+          expected_clusters * expected_days * 3,
           total_rows
         )
       }
 
       status <- if (isTRUE(process_ok) & extract_ok) {
-        "processed"
         file.remove(zip_path)
+        "processed"
       } else {
         "failed_process"
       }
