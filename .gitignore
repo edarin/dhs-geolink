@@ -39,3 +39,6 @@ data/
 rdhs.json
 
 /.quarto/
+
+# Logs
+/logs/*
