@@ -1,3 +1,4 @@
+message(sprintf("START %s", Sys.time()))
 source("R/setup.R")
 source("R/ecmw_download.R")
 load_env()
@@ -115,18 +116,22 @@ era5_request <- wf_archetype(
   dynamic_fields = c("location", "target")
 )
 
-# Check which files already exist to avoid redundant downloads (e.g. from previous runs)
-target_files <- lat_lon_to_name(
-  cluster_grid_map_dedup$lat_snap,
-  cluster_grid_map_dedup$lon_snap
-)
 
+# plot the grid points to request (optional)
+# cluster_grid_map_sf <- st_as_sf(
+#   cluster_grid_map_dedup,
+#   coords = c("lon_snap", "lat_snap"),
+#   crs = 4326
+# )
 
+# tm_shape(cluster_grid_map_sf) +
+#   tm_dots(size = 0.1, col = "blue") +
+#   tm_layout(main.title = "ERA5-Land grid points to request", main.title.size = 0.8)
 # --- Download ----------------------------------------------------------------
 
 build_pending_requests <- function() {
   existing <- list.files(output_dir, pattern = "^era5_.*\\.zip$")
-  existing <- gsub("\\.zip$", "\\1.csv", existing)
+  existing <- sub("\\.zip$", ".csv", existing)
   pending <- cluster_grid_map_dedup |>
     mutate(target_file = lat_lon_to_name(lat_snap, lon_snap)) |>
     filter(!(target_file %in% existing))
@@ -152,40 +157,80 @@ build_pending_requests <- function() {
 if (download) {
   n_keys <- length(keys)
   plan(multisession, workers = n_keys)
-  retry_n <- 10
   pending <- build_pending_requests()
   if (length(pending) == 0) {
     message("All grid points already on disk — nothing to download.")
   } else {
     chunk_size <- 200
     chunks <- split(pending, ceiling(seq_along(pending) / chunk_size + 1))
+    log_dir <- here::here("logs", "ecmwf_download")
+    dir.create(log_dir, showWarnings = FALSE, recursive = TRUE)
     future_lapply(seq_along(chunks), function(i) {
       key_idx <- (i - 1) %% n_keys + 1
       Sys.setenv(ecmwfr_PAT = keys[key_idx])
-      for (attempt in seq_len(retry_n)) {
+      chunk_log <- file.path(log_dir, sprintf("ecmwf_chunk_%02d.log", i))
+      wlog <- function(...) {
+        cat(
+          format(Sys.time(), "[%Y-%m-%d %H:%M:%S]"),
+          sprintf(...),
+          "\n",
+          file = chunk_log,
+          append = TRUE
+        )
+      }
+      attempt <- 0L
+      repeat {
+        attempt <- attempt + 1L
+        # Re-check disk before every attempt: a prior attempt may have failed
+        # only partway through the chunk, so don't re-request grid points
+        # that already downloaded successfully.
+        remaining <- filter_remaining_requests(chunks[[i]], output_dir)
+        if (length(remaining) == 0) {
+          wlog(
+            "Chunk %d: all %d requests already on disk, done after attempt %d.",
+            i,
+            length(chunks[[i]]),
+            attempt - 1L
+          )
+          break
+        }
+        if (attempt > 1L && length(remaining) < length(chunks[[i]])) {
+          wlog(
+            "Chunk %d attempt %d: %d/%d requests still pending (rest already on disk).",
+            i,
+            attempt,
+            length(remaining),
+            length(chunks[[i]])
+          )
+        }
         tryCatch(
           {
             wf_request_batch(
-              request_list = chunks[[i]],
+              request_list = remaining,
               path = output_dir,
-              workers = 20,
+              workers = 10,
               user = users[[key_idx]]
             )
+            wlog("Chunk %d attempt %d succeeded.", i, attempt)
             Sys.sleep(100)
-            break # success
+            break # success — exit repeat
           },
           error = function(e) {
-            if (attempt < retry_n) {
-              message(sprintf(
-                "Chunk %d attempt %d failed, retrying in 60s...\n%s",
-                i,
-                attempt,
-                conditionMessage(e)
-              ))
-              Sys.sleep(60)
-            } else {
-              stop(e)
-            }
+            is_rate_limit <- grepl(
+              "429|rate limit",
+              conditionMessage(e),
+              ignore.case = TRUE
+            )
+            wait_s <- if (is_rate_limit) 300L else 60L
+            wlog(
+              "Chunk %d attempt %d failed (%s), retrying in %ds... %s",
+              i,
+              attempt,
+              if (is_rate_limit) "rate limit" else "error",
+              wait_s,
+              conditionMessage(e)
+            )
+            Sys.sleep(wait_s)
           }
         )
       }
@@ -211,3 +256,4 @@ extract_result <- future_lapply(
   exdir = file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "extracted"),
   overwrite = FALSE
 )
+message(sprintf("END %s", Sys.time()))

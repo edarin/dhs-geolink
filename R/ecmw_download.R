@@ -73,3 +73,25 @@ lat_lon_to_name <- function(lat, lon) {
   fmt <- function(x) gsub("-", "m", sprintf("%.1f", x))
   paste0("era5_", fmt(lat), "_", fmt(lon), ".csv")
 }
+
+#' Drop requests whose target file is already on disk
+#'
+#' Used to re-check a chunk's request list against `output_dir` before each
+#' retry attempt, so a retry after a partial failure only re-submits the
+#' grid points that are genuinely still missing instead of re-requesting the
+#' whole chunk (including ones that already downloaded successfully earlier
+#' in the same chunk).
+#'
+#' @param request_list List of ecmwfr request objects, each with a `target`
+#'   field (the intended .csv filename).
+#' @param output_dir Directory containing downloaded `era5_*.zip` files.
+#' @return Subset of `request_list` whose target is not yet on disk.
+filter_remaining_requests <- function(request_list, output_dir) {
+  if (length(request_list) == 0) {
+    return(request_list)
+  }
+  existing <- list.files(output_dir, pattern = "^era5_.*\\.zip$")
+  existing_csv <- sub("\\.zip$", ".csv", existing)
+  targets <- vapply(request_list, function(r) r$target, character(1))
+  request_list[!(targets %in% existing_csv)]
+}
