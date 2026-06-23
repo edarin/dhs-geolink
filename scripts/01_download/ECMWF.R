@@ -26,11 +26,19 @@ load_env()
 
 create_map_cluster_grid <- F
 download <- TRUE
+extract <- F
 
 # --- Configuration -----------------------------------------------------------
 
 date_start <- "1980-01-01"
 date_end <- "2025-12-31"
+
+expected_rows <- as.integer(difftime(
+  as.POSIXct(paste(date_end, "23:00:00"), tz = "UTC"),
+  as.POSIXct(paste(date_start, "00:00:00"), tz = "UTC"),
+  units = "hours"
+)) +
+  1L
 
 variables <- c("2m_temperature", "total_precipitation")
 
@@ -203,6 +211,15 @@ if (download) {
             length(chunks[[i]])
           )
         }
+        if (attempt > 150L) {
+          wlog(
+            "Chunk %d: exceeded 150 attempts (%d/%d requests still pending), skipping chunk.",
+            i,
+            length(remaining),
+            length(chunks[[i]])
+          )
+          break
+        }
         tryCatch(
           {
             wf_request_batch(
@@ -243,17 +260,36 @@ if (download) {
 }
 
 
-# -- Extract from zip files and join back to clusters in the extraction/summarisation step (see scripts/03_extract_summarise/example.R) --
+# -- Extract zip files and write long-format parquet to /daily/ ---------------
 
-era5_zip_files <- list.files(
-  output_dir,
-  pattern = "^era5_.*\\.zip$",
-  full.names = TRUE
-)
-extract_result <- future_lapply(
-  era5_zip_files,
-  extract_zip_files,
-  exdir = file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "extracted"),
-  overwrite = FALSE
-)
+extract_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "extracted")
+daily_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "daily")
+
+if (extract) {
+  era5_zip_files <- list.files(
+    output_dir,
+    pattern = "^era5_.*\\.zip$",
+    full.names = TRUE
+  )
+  extract_log_dir <- here::here("logs", "ecmwf_extract")
+  message(sprintf("Extracting %d zip files...", length(era5_zip_files)))
+
+  future_lapply(era5_zip_files, function(zip_path) {
+    process_era5_zip(
+      zip_path = zip_path,
+      extract_dir = extract_dir,
+      daily_dir = daily_dir,
+      log_dir = extract_log_dir,
+      overwrite = FALSE,
+      expected_rows = expected_rows
+    )
+  })
+
+  n_ok <- length(list.files(file.path(extract_log_dir, "processed")))
+  n_fail <- length(list.files(file.path(extract_log_dir, "failed")))
+  message(sprintf("Extraction done: %d processed, %d failed.", n_ok, n_fail))
+} else {
+  message("Skipping extraction. Set extract=TRUE to enable.")
+}
+
 message(sprintf("END %s", Sys.time()))
