@@ -79,95 +79,121 @@ lat_lon_to_name <- function(lat, lon) {
 #'
 #' @param zip_path      Path to an `era5_*.zip` file.
 #' @param extract_dir   Directory to unzip CSVs into.
-#' @param daily_dir     Directory to write the output parquet into.
+#' @param parquet_points_dir     Directory to write the output parquet into.
 #' @param log_dir       Base log directory; sub-folders processed/ and failed/ are created as needed.
 #' @param overwrite     If FALSE (default), skip if the parquet already exists.
 #' @param expected_rows Expected number of rows after merging; mismatch is logged as failed.
-process_era5_zip <- function(zip_path, extract_dir, daily_dir, log_dir,
-                             overwrite = FALSE, expected_rows = NULL) {
-  stem     <- sub("\\.zip$", "", basename(zip_path))
-  out_path <- file.path(daily_dir, paste0(stem, ".parquet"))
+process_era5_zip <- function(
+  zip_path,
+  extract_dir,
+  parquet_points_dir,
+  log_dir,
+  overwrite = FALSE,
+  expected_rows = NULL
+) {
+  stem <- sub("\\.zip$", "", basename(zip_path))
+  out_path <- file.path(parquet_points_dir, paste0(stem, ".parquet"))
   zip_name <- basename(zip_path)
+  extract_dir <- file.path(extract_dir, stem)
 
-  lines    <- character(0)
-  n_rows   <- 0L
-  status   <- "failed"
+  lines <- character(0)
+  n_rows <- 0L
+  status <- "failed"
 
   step <- function(...) {
     lines <<- c(lines, sprintf("[%s] %s", zip_name, sprintf(...)))
   }
 
   write_log <- function() {
-    sub_dir <- file.path(log_dir, if (status == "processed") "processed" else "failed")
+    sub_dir <- file.path(
+      log_dir,
+      if (status == "processed") "processed" else "failed"
+    )
     dir.create(sub_dir, showWarnings = FALSE, recursive = TRUE)
     log_path <- file.path(sub_dir, paste0(stem, ".log"))
     header <- paste0(
-      "zip: ",           zip_name,           "\n",
-      "expected_rows: ", if (is.null(expected_rows)) "NA" else expected_rows, "\n",
-      "actual_rows: ",   n_rows,             "\n",
-      "status: ",        status,             "\n",
-      "timestamp: ",     format(Sys.time(), "%Y-%m-%d %H:%M:%S"), "\n",
+      "zip: ",
+      zip_name,
+      "\n",
+      "expected_rows: ",
+      if (is.null(expected_rows)) "NA" else expected_rows,
+      "\n",
+      "actual_rows: ",
+      n_rows,
+      "\n",
+      "status: ",
+      status,
+      "\n",
+      "timestamp: ",
+      format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+      "\n",
       "---"
     )
     writeLines(c(header, lines), log_path)
   }
 
-  tryCatch({
-    if (!overwrite && file.exists(out_path)) {
+  tryCatch(
+    {
+      if (!overwrite && file.exists(out_path)) {
+        status <- "processed"
+        step("already processed — skipping")
+        write_log()
+        return(invisible(NULL))
+      }
+
+      unzip(zip_path, exdir = extract_dir, overwrite = FALSE)
+      step("extracted CSVs")
+
+      csv_files <- unzip(zip_path, list = TRUE)$Name
+      csv_paths <- file.path(extract_dir, csv_files)
+      dfs <- lapply(csv_paths, read.csv)
+      merged <- Reduce(
+        function(a, b) {
+          merge(a, b, by = c("valid_time", "latitude", "longitude"))
+        },
+        dfs
+      )
+      n_rows <- nrow(merged)
+
+      if (!is.null(expected_rows) && n_rows != expected_rows) {
+        step(
+          "WARNING row count mismatch: expected %d but got %d",
+          expected_rows,
+          n_rows
+        )
+        write_log()
+        return(invisible(NULL))
+      }
+      step("row check passed: %d rows", n_rows)
+
+      value_cols <- setdiff(
+        names(merged),
+        c("valid_time", "latitude", "longitude")
+      )
+
+      dir.create(parquet_points_dir, showWarnings = FALSE, recursive = TRUE)
+      write_parquet(
+        merged[, c("valid_time", value_cols)],
+        out_path,
+        compression = "zstd"
+      )
+      step("parquet written: %s", basename(out_path))
+
+      unlink(extract_dir, recursive = TRUE)
+      file.remove(zip_path)
+      step("deleted zip and extracted csvs")
+
       status <- "processed"
-      step("already processed — skipping")
+      step("processed — %d rows written", n_rows)
       write_log()
-      return(invisible(NULL))
-    }
-
-    unzip(zip_path, exdir = extract_dir, overwrite = FALSE)
-    step("extracted CSVs")
-
-    csv_files <- unzip(zip_path, list = TRUE)$Name
-    csv_paths <- file.path(extract_dir, csv_files)
-    dfs       <- lapply(csv_paths, read.csv)
-    merged    <- Reduce(
-      function(a, b) merge(a, b, by = c("valid_time", "latitude", "longitude")), dfs
-    )
-    n_rows <- nrow(merged)
-
-    if (!is.null(expected_rows) && n_rows != expected_rows) {
-      step("WARNING row count mismatch: expected %d but got %d", expected_rows, n_rows)
+      invisible(out_path)
+    },
+    error = function(e) {
+      step("ERROR: %s", conditionMessage(e))
       write_log()
-      return(invisible(NULL))
+      invisible(NULL)
     }
-    step("row check passed: %d rows", n_rows)
-
-    value_cols <- setdiff(names(merged), c("valid_time", "latitude", "longitude"))
-    long <- reshape(
-      merged,
-      varying   = value_cols,
-      v.names   = "value",
-      timevar   = "variable",
-      times     = value_cols,
-      direction = "long"
-    )
-    long$id  <- NULL
-    rownames(long) <- NULL
-
-    dir.create(daily_dir, showWarnings = FALSE, recursive = TRUE)
-    write_parquet(long, out_path, compression = "zstd")
-    step("parquet written: %s", basename(out_path))
-
-    file.remove(file.path(extract_dir, csv_files))
-    file.remove(zip_path)
-    step("deleted zip and %d CSVs", length(csv_files))
-
-    status <- "processed"
-    step("processed — %d rows written", n_rows)
-    write_log()
-    invisible(out_path)
-
-  }, error = function(e) {
-    step("ERROR: %s", conditionMessage(e))
-    write_log()
-    invisible(NULL)
-  })
+  )
 }
 
 #' Drop requests whose target file is already on disk
