@@ -3,6 +3,12 @@ source("R/setup.R")
 source("R/ecmw_download.R")
 load_env()
 
+create_map_cluster_grid <- F
+download <- F
+extract <- F
+check <- F
+join <- T
+
 # ERA5-Land timeseries: 2m temperature and total precipitation at DHS cluster
 # locations. The CDS timeseries API returns the nearest 0.1-degree grid point
 # for each coordinate — one request per unique grid point (single location only).
@@ -23,12 +29,6 @@ load_env()
 #
 # Output: ERA5/timeseries/era5_{lat}_{lon}.csv  (one file per unique grid point)
 # Join back to clusters via cluster_era5_gridpoint_map.parquet (many-to-many)
-
-create_map_cluster_grid <- F
-download <- F
-extract <- F
-check <- F
-join <- T
 
 # --- Configuration -----------------------------------------------------------
 
@@ -99,7 +99,11 @@ if (create_map_cluster_grid) {
   )
 }
 
-
+parquet_points_dir <- file.path(
+  Sys.getenv("DATA_IN_FOLDER"),
+  "ERA5",
+  "parquet_points"
+)
 # --- Build batch request list ------------------------------------------------
 
 cluster_grid_map_dedup <- cluster_grid_map |>
@@ -265,11 +269,7 @@ if (download) {
 # -- Extract zip files and write long-format parquet to /daily/ ---------------
 
 extract_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "extracted")
-parquet_points_dir <- file.path(
-  Sys.getenv("DATA_IN_FOLDER"),
-  "ERA5",
-  "parquet_points"
-)
+
 
 if (extract) {
   era5_zip_files <- list.files(
@@ -429,11 +429,23 @@ if (check) {
     filter(file_stem %in% bad_stems)
   tmap_mode('view')
   tm_shape(st_as_sf(
-    cluster_grid_map_db_failed,
-    coords = c("lon_snap", "lat_snap"),
+    clusters |> filter(DHSID == 'AL200800000006'),
+    coords = c("LONGNUM", "LATNUM"),
     crs = 4326
   )) +
-    tm_dots(size = 0.1, col = "red") +
+    tm_dots(size = 1, col = "red") +
+    tm_shape(st_as_sf(
+      cluster_grid_map |> filter(DHSID == 'AL200800000006'),
+      coords = c("lon_snap", "lat_snap"),
+      crs = 4326
+    )) +
+    tm_dots(size = 1, col = "red") +
+    tm_shape(st_as_sf(
+      cluster_grid_map_db |> filter(file_source == 'ALGE51FL'),
+      coords = c("lon_snap", "lat_snap"),
+      crs = 4326
+    )) +
+    tm_dots(size = 0.5, col = "blue") +
     tm_layout(main.title = "ERA5-Land grid points with bad parquet schema")
 } else {
   message("Skipping check. Set check=TRUE to enable.")
@@ -457,6 +469,7 @@ if (join) {
   )
 
   out_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
+  check_log_dir <- here::here("logs", "ecmwf_check")
 
   dir.create(
     file.path(out_base, "era5_t2m"),
@@ -476,13 +489,78 @@ if (join) {
     "",
     list.files(file.path(check_log_dir, "failed"))
   )
-  cluster_grid_map_db_clean <- cluster_grid_map_db |>
-    filter(!(file_stem %in% bad_stems)) |>
-    group_by(file_source, DHSID) |>
-    mutate(weight = weight / sum(weight)) |>
-    ungroup()
+  if (
+    !file.exists(file.path(out_base, "psu_era5_gridpoint_map_clean.parquet"))
+  ) {
+    cluster_grid_map_db_clean <- cluster_grid_map_db |>
+      group_by(file_source, DHSID) |>
+      mutate(n_grid = n()) |>
+      filter(!(file_stem %in% bad_stems)) |>
+      mutate(
+        n_grid_missing = n_grid - n(),
+        weight = weight / sum(weight)
+      ) |>
+      ungroup()
+    write_parquet(
+      cluster_grid_map_db_clean,
+      file.path(out_base, "psu_era5_gridpoint_map_clean.parquet")
+    )
+  } else {
+    cluster_grid_map_db_clean <- read_parquet(file.path(
+      out_base,
+      "psu_era5_gridpoint_map_clean.parquet"
+    ))
+  }
 
   countries <- sort(unique(cluster_grid_map_db_clean$country))
+
+  # A country is considered fully processed only if both its T2M and TP
+  # output files exist and contain every expected date — a file can exist
+  # but be empty (0 bytes) or truncated (e.g. an interrupted run), so
+  # presence alone isn't enough. Unique date count is a cheap columnar scan.
+  expected_dates <- as.integer(as.Date(date_end) - as.Date(date_start)) + 1L
+
+  country_is_complete <- function(ctry, con) {
+    check_one <- function(var) {
+      path <- file.path(
+        out_base,
+        paste0("era5_", tolower(var)),
+        sprintf("%s_%s.parquet", toupper(var), ctry)
+      )
+      if (!file.exists(path) || file.info(path)$size == 0) {
+        return(FALSE)
+      }
+      n_dates <- tryCatch(
+        DBI::dbGetQuery(
+          con,
+          sprintf(
+            "SELECT count(DISTINCT date) AS n FROM read_parquet('%s')",
+            path
+          )
+        )$n,
+        error = function(e) NA_integer_
+      )
+      isTRUE(n_dates >= expected_dates)
+    }
+    check_one("t2m") && check_one("tp")
+  }
+
+  message("Checking which countries still need processing...")
+  check_con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
+  countries_done <- Filter(
+    function(ctry) country_is_complete(ctry, check_con),
+    countries
+  )
+  DBI::dbDisconnect(check_con, shutdown = TRUE)
+  countries <- setdiff(countries, countries_done)
+
+  message(sprintf(
+    "%d/%d countries already complete (%d unique dates each) — %d remaining to process.",
+    length(countries_done),
+    length(countries_done) + length(countries),
+    expected_dates,
+    length(countries)
+  ))
   message(sprintf("Processing %d countries...", length(countries)))
 
   join_log_dir <- here::here("logs", "ecmwf_join")
@@ -498,195 +576,319 @@ if (join) {
   )
 
   # DHSID batch size: limits how many parquet files DuckDB scans per query.
-  dhsid_batch_size <- 100
+  dhsid_batch_size <- 50
   # One DuckDB connection per worker — connections are not thread-safe.
   # Reduce workers if RAM is tight: each worker peaks at ~4 GB for large countries.
-  n_join_workers <- 4
+  n_join_workers <- 3
   plan(multisession, workers = n_join_workers)
 
+  # DuckDB defaults to using ALL available cores per connection. With
+  # n_join_workers connections running concurrently, that's n_join_workers-way
+  # oversubscription of the machine's cores — each worker's parallel sort/join
+  # operators then carry far more per-thread buffer memory than memory_limit
+  # alone accounts for, which is a much likelier cause of a full-RAM spill
+  # blowout than memory_limit being set too high. Split the machine's cores
+  # evenly across workers instead.
+  threads_per_worker <- max(1, floor(parallel::detectCores() / n_join_workers))
+  message(sprintf(
+    "Using %d threads per join worker (%d cores / %d workers).",
+    threads_per_worker,
+    parallel::detectCores(),
+    n_join_workers
+  ))
+
+  # DuckDB spills to disk when memory_limit is exceeded. For countries with
+  # tens of thousands of clusters (e.g. India, ~57k) this can need tens of GB
+  # of scratch space. Point ERA5_SPILL_DIR at a volume with plenty of headroom
+  # in your .env if the default (under DATA_IN_FOLDER) fills up.
+  spill_root <- Sys.getenv(
+    "ERA5_SPILL_DIR",
+    unset = file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "duckdb_spill")
+  )
+
   future_lapply(countries, function(ctry) {
-    con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
-    on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
-    DBI::dbExecute(con, "SET memory_limit='4GB'")
-    DBI::dbExecute(
-      con,
-      sprintf(
-        "SET temp_directory='%s'",
-        file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "duckdb_spill", ctry)
-      )
-    )
+    tryCatch(
+      {
+        con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
+        on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+        DBI::dbExecute(con, "SET memory_limit='20GB'")
+        DBI::dbExecute(con, sprintf("SET threads=%d", threads_per_worker))
+        dir.create(
+          file.path(spill_root, ctry),
+          showWarnings = FALSE,
+          recursive = TRUE
+        )
+        DBI::dbExecute(
+          con,
+          sprintf(
+            "SET temp_directory='%s'",
+            file.path(spill_root, ctry)
+          )
+        )
 
-    message(sprintf("  Country %s", ctry))
+        message(sprintf("  Country %s", ctry))
 
-    ctry_map <- cluster_grid_map_db |> filter(country == ctry)
+        ctry_map <- cluster_grid_map_db_clean |> filter(country == ctry)
 
-    # Check for missing parquet files before processing
-    ctry_files_check <- ctry_map |>
-      distinct(file_stem) |>
-      mutate(
-        path = file.path(parquet_points_dir, paste0(file_stem, ".parquet")),
-        file_exists = file.exists(path)
-      )
+        # Check for missing parquet files before processing
+        ctry_files_check <- ctry_map |>
+          distinct(file_stem) |>
+          mutate(
+            path = file.path(parquet_points_dir, paste0(file_stem, ".parquet")),
+            file_exists = file.exists(path)
+          )
 
-    n_missing <- sum(!ctry_files_check$file_exists)
-    if (n_missing > 0) {
-      message(sprintf(
-        "    Warning: %d parquet files missing for %s.",
-        n_missing,
-        ctry
-      ))
-      writeLines(
-        c(
-          paste0("country: ", ctry),
-          paste0(
-            "missing_files: ",
-            paste(
-              ctry_files_check$path[!ctry_files_check$file_exists],
-              collapse = ", "
+        n_missing <- sum(!ctry_files_check$file_exists)
+        if (n_missing > 0) {
+          message(sprintf(
+            "    Warning: %d parquet files missing for %s.",
+            n_missing,
+            ctry
+          ))
+          writeLines(
+            c(
+              paste0("country: ", ctry),
+              paste0(
+                "missing_files: ",
+                paste(
+                  ctry_files_check$path[!ctry_files_check$file_exists],
+                  collapse = ", "
+                )
+              ),
+              paste0("timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+              "---"
+            ),
+            file.path(
+              join_log_dir,
+              "failed",
+              paste0(ctry, "_missing_files.log")
             )
+          )
+          return(invisible(NULL))
+        }
+
+        # Sorted so each batch below covers a contiguous, non-overlapping
+        # slice of DHSID space — batch parquet files end up with tight,
+        # disjoint DHSID ranges instead of each spanning the country's whole
+        # DHSID space, which is what makes the per-batch ORDER BY below
+        # actually useful for row-group pruning on DHSID (see the final
+        # merge step for why the sort itself lives here and not there).
+        ctry_dhsids <- ctry_map |> distinct(DHSID) |> arrange(DHSID) |> pull(DHSID)
+        n_batches <- ceiling(length(ctry_dhsids) / dhsid_batch_size)
+
+        # Temp dir for per-batch parquet fragments; merged into final output at end
+        ctry_tmp_dir <- file.path(
+          Sys.getenv("DATA_IN_FOLDER"),
+          "ERA5",
+          "join_tmp",
+          ctry
+        )
+        dir.create(ctry_tmp_dir, showWarnings = FALSE, recursive = TRUE)
+
+        for (b in seq_len(n_batches)) {
+          if (
+            file.exists(file.path(
+              ctry_tmp_dir,
+              sprintf("batch_%04d.parquet", b)
+            ))
+          ) {
+            next
+          }
+
+          batch_dhsids <- ctry_dhsids[
+            ((b - 1) * dhsid_batch_size + 1):min(
+              b * dhsid_batch_size,
+              length(ctry_dhsids)
+            )
+          ]
+
+          batch_map <- ctry_map |> filter(DHSID %in% batch_dhsids)
+          batch_files <- batch_map |>
+            distinct(file_stem) |>
+            filter(!(file_stem %in% bad_stems)) |>
+            mutate(
+              path = file.path(
+                parquet_points_dir,
+                paste0(file_stem, ".parquet")
+              )
+            ) |>
+            filter(file.exists(path)) |>
+            pull(path)
+
+          if (length(batch_files) == 0) {
+            next
+          }
+
+          files_sql <- paste0("'", batch_files, "'", collapse = ", ")
+          tryCatch(
+            duckdb::duckdb_unregister(con, "batch_map"),
+            error = function(e) NULL
+          )
+          duckdb::duckdb_register(con, "batch_map", batch_map)
+
+          DBI::dbExecute(
+            con,
+            sprintf(
+              "CREATE OR REPLACE TEMP VIEW pts AS
+               SELECT
+                 replace(regexp_extract(filename, '[^/]+$'), '.parquet', '') AS file_stem,
+                 left(valid_time, 10) AS date,
+                 valid_time           AS ts,
+                 t2m::DOUBLE AS t2m,
+                 tp::DOUBLE  AS tp
+               FROM read_parquet([%s], filename = true)",
+              files_sql
+            )
+          )
+
+          # Write batch result directly from DuckDB to a temp parquet — no collect().
+          # Aggregated wide stats are unpivoted to long format here, per batch
+          # (cheap at batch scale), so the final per-country merge below only
+          # needs one filtered scan per variable instead of re-scanning every
+          # batch fragment 3x per variable to reshape wide -> long. Sorted by
+          # DHSID, date here (small, in-memory, no spill risk) rather than at
+          # the final country-wide merge (where the same sort spilled 150GB+
+          # to disk for a mid-sized country) — combined with ctry_dhsids
+          # being pre-sorted before slicing into batches above, this gives
+          # every batch file a tight, non-overlapping DHSID range, so parquet
+          # row-group pruning on DHSID still works downstream without paying
+          # for a global sort.
+          batch_out <- file.path(ctry_tmp_dir, sprintf("batch_%04d.parquet", b))
+          DBI::dbExecute(
+            con,
+            sprintf(
+              "COPY (
+                 SELECT country, DHSID, file_source, date,
+                   split_part(measure, '_', 1) AS variable,
+                   split_part(measure, '_', 2) AS stat,
+                   value
+                 FROM (
+                   SELECT country, DHSID, file_source, date,
+                     avg(t2m) AS t2m_mean, min(t2m) AS t2m_min, max(t2m) AS t2m_max,
+                     avg(tp)  AS tp_mean,  min(tp)  AS tp_min,  max(tp)  AS tp_max
+                   FROM (
+                     SELECT m.country, m.DHSID, m.file_source, p.date,
+                       sum(p.t2m * m.weight::DOUBLE) AS t2m,
+                       sum(p.tp  * m.weight::DOUBLE) AS tp
+                     FROM pts p
+                     INNER JOIN batch_map m USING (file_stem)
+                     GROUP BY m.country, m.DHSID, m.file_source, p.date, p.ts
+                   )
+                   GROUP BY country, DHSID, file_source, date
+                 )
+                 UNPIVOT (value FOR measure IN (t2m_mean, t2m_min, t2m_max, tp_mean, tp_min, tp_max))
+                 ORDER BY DHSID, date
+               ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
+              batch_out
+            )
+          )
+
+          duckdb::duckdb_unregister(con, "batch_map")
+          if (b %% 20 == 0 || b == n_batches) {
+            message(sprintf("    Batch %d/%d done", b, n_batches))
+            gc()
+          }
+        }
+
+        # Merge all batch parquets for this country into final output files
+        batch_files_glob <- file.path(ctry_tmp_dir, "batch_*.parquet")
+        if (
+          length(list.files(ctry_tmp_dir, pattern = "^batch_.*\\.parquet$")) ==
+            0
+        ) {
+          message(sprintf("    No data produced for %s.", ctry))
+          return(invisible(NULL))
+        }
+
+        # t2m and tp are written together in a single partitioned COPY so
+        # their fate is atomic: an error partway through (or a kill) leaves
+        # both partitions equally corrupted/unreadable, which
+        # variable_is_complete() already detects as "not done" on retry.
+        # With two separate sequential COPY statements, t2m could finish and
+        # close out cleanly while tp — always second — inherited all the
+        # risk of anything going wrong afterward, so tp systematically
+        # lagged/failed more often even though nothing about tp itself was
+        # slower or more error-prone.
+        partitioned_dir <- file.path(ctry_tmp_dir, "final_partitioned")
+        unlink(partitioned_dir, recursive = TRUE)
+
+        # Single-threaded for this write only (the batch loop above keeps
+        # full parallelism) so PARTITION_BY writes exactly one file per
+        # variable instead of splitting each partition across one file per
+        # thread.
+        # No ORDER BY here: nothing downstream requires pre-sorted output
+        # (example_query_db.R sorts itself when it needs to), and a global
+        # sort over a large country's full long-format output is expensive —
+        # confirmed in practice: Egypt (7.5k clusters) alone spilled 150GB+
+        # to disk sorting here, and India (58k clusters) would have made
+        # this unrunnable on available disk.
+        DBI::dbExecute(con, "SET threads=1")
+        DBI::dbExecute(
+          con,
+          sprintf(
+            "COPY (
+               SELECT country, DHSID, file_source, date, stat, value, variable
+               FROM read_parquet('%s')
+             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', PARTITION_BY (variable), OVERWRITE_OR_IGNORE true)",
+            batch_files_glob,
+            partitioned_dir
+          )
+        )
+
+        for (var in c("t2m", "tp")) {
+          out_path <- file.path(
+            out_base,
+            paste0("era5_", var),
+            sprintf("%s_%s.parquet", toupper(var), ctry)
+          )
+          part_files <- list.files(
+            file.path(partitioned_dir, paste0("variable=", var)),
+            full.names = TRUE
+          )
+          if (length(part_files) != 1) {
+            stop(sprintf(
+              "expected exactly 1 partition file for %s/%s, found %d",
+              ctry,
+              var,
+              length(part_files)
+            ))
+          }
+          if (!file.rename(part_files[1], out_path)) {
+            # Cross-device fallback: file.rename() fails if ctry_tmp_dir and
+            # out_base ever end up on different filesystems.
+            file.copy(part_files[1], out_path, overwrite = TRUE)
+            file.remove(part_files[1])
+          }
+        }
+
+        unlink(ctry_tmp_dir, recursive = TRUE)
+        message(sprintf(
+          "    Written T2M_%s.parquet and TP_%s.parquet",
+          ctry,
+          ctry
+        ))
+      },
+      error = function(e) {
+        # A single country's failure (e.g. disk full during a large join)
+        # must not take down the whole future_lapply run or other in-flight
+        # workers - log it and move on, same as the missing-files case above.
+        message(sprintf(
+          "    ERROR processing %s: %s",
+          ctry,
+          conditionMessage(e)
+        ))
+        writeLines(
+          c(
+            paste0("country: ", ctry),
+            paste0("error: ", conditionMessage(e)),
+            paste0("timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+            "---"
           ),
-          paste0("timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
-          "---"
-        ),
-        file.path(join_log_dir, "failed", paste0(ctry, "_missing_files.log"))
-      )
-      return(invisible(NULL))
-    }
-
-    ctry_dhsids <- ctry_map |> distinct(DHSID) |> pull(DHSID)
-    n_batches <- ceiling(length(ctry_dhsids) / dhsid_batch_size)
-
-    # Temp dir for per-batch parquet fragments; merged into final output at end
-    ctry_tmp_dir <- file.path(
-      Sys.getenv("DATA_IN_FOLDER"),
-      "ERA5",
-      "join_tmp",
-      ctry
+          file.path(join_log_dir, "failed", paste0(ctry, "_error.log"))
+        )
+        invisible(NULL)
+      }
     )
-    dir.create(ctry_tmp_dir, showWarnings = FALSE, recursive = TRUE)
-
-    for (b in seq_len(n_batches)) {
-      batch_dhsids <- ctry_dhsids[
-        ((b - 1) * dhsid_batch_size + 1):min(
-          b * dhsid_batch_size,
-          length(ctry_dhsids)
-        )
-      ]
-
-      batch_map <- ctry_map |> filter(DHSID %in% batch_dhsids)
-      batch_files <- batch_map |>
-        distinct(file_stem) |>
-        filter(!(file_stem %in% bad_stems)) |>
-        mutate(
-          path = file.path(parquet_points_dir, paste0(file_stem, ".parquet"))
-        ) |>
-        filter(file.exists(path)) |>
-        pull(path)
-
-      if (length(batch_files) == 0) {
-        next
-      }
-
-      files_sql <- paste0("'", batch_files, "'", collapse = ", ")
-      tryCatch(
-        duckdb::duckdb_unregister(con, "batch_map"),
-        error = function(e) NULL
-      )
-      duckdb::duckdb_register(con, "batch_map", batch_map)
-
-      DBI::dbExecute(
-        con,
-        sprintf(
-          "CREATE OR REPLACE TEMP VIEW pts AS
-           SELECT
-             replace(regexp_extract(filename, '[^/]+$'), '.parquet', '') AS file_stem,
-             left(valid_time, 10) AS date,
-             valid_time           AS ts,
-             t2m::DOUBLE AS t2m,
-             tp::DOUBLE  AS tp
-           FROM read_parquet([%s], filename = true)",
-          files_sql
-        )
-      )
-
-      # Write batch result directly from DuckDB to a temp parquet — no collect()
-      batch_out <- file.path(ctry_tmp_dir, sprintf("batch_%04d.parquet", b))
-      DBI::dbExecute(
-        con,
-        sprintf(
-          "COPY (
-             SELECT country, DHSID, file_source, date,
-               avg(t2m) AS t2m_mean, min(t2m) AS t2m_min, max(t2m) AS t2m_max,
-               avg(tp)  AS tp_mean,  min(tp)  AS tp_min,  max(tp)  AS tp_max
-             FROM (
-               SELECT p.file_stem, m.country, m.DHSID, m.file_source, p.date,
-                 sum(p.t2m * m.weight::DOUBLE) AS t2m,
-                 sum(p.tp  * m.weight::DOUBLE) AS tp
-               FROM pts p
-               INNER JOIN batch_map m USING (file_stem)
-               GROUP BY p.file_stem, m.country, m.DHSID, m.file_source, p.date, p.ts
-             )
-             GROUP BY country, DHSID, file_source, date
-             ORDER BY DHSID, date
-           ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-          batch_out
-        )
-      )
-
-      duckdb::duckdb_unregister(con, "batch_map")
-      if (b %% 100 == 0) {
-        message(sprintf("    Batch %d/%d done", b, n_batches))
-        gc()
-      }
-    }
-
-    # Merge all batch parquets for this country into final output files
-    batch_files_glob <- file.path(ctry_tmp_dir, "batch_*.parquet")
-    if (
-      length(list.files(ctry_tmp_dir, pattern = "^batch_.*\\.parquet$")) == 0
-    ) {
-      message(sprintf("    No data produced for %s.", ctry))
-      return(invisible(NULL))
-    }
-
-    for (var in c("t2m", "tp")) {
-      out_path <- file.path(
-        out_base,
-        paste0("era5_", var),
-        sprintf("%s_%s.parquet", toupper(var), ctry)
-      )
-      DBI::dbExecute(
-        con,
-        sprintf(
-          "COPY (
-             SELECT country, DHSID, file_source, date,
-               '%s'  AS variable,
-               'mean' AS stat, %s_mean AS value
-             FROM read_parquet('%s')
-             UNION ALL
-             SELECT country, DHSID, file_source, date, '%s', 'min', %s_min
-             FROM read_parquet('%s')
-             UNION ALL
-             SELECT country, DHSID, file_source, date, '%s', 'max', %s_max
-             FROM read_parquet('%s')
-             ORDER BY DHSID, date
-           ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-          var,
-          var,
-          batch_files_glob,
-          var,
-          var,
-          batch_files_glob,
-          var,
-          var,
-          batch_files_glob,
-          out_path
-        )
-      )
-    }
-
-    unlink(ctry_tmp_dir, recursive = TRUE)
-    message(sprintf("    Written T2M_%s.parquet and TP_%s.parquet", ctry, ctry))
   })
 
   message("Join and aggregation complete.")
