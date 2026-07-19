@@ -243,11 +243,11 @@ download_lghap_files <- function(
 #' @export
 parse_lghap_zip_name <- function(zip_name) {
   var <- regmatches(zip_name, regexpr("(AOD|PM25)", zip_name))
-  ym  <- sub("^M", "", regmatches(zip_name, regexpr("M\\d{6}", zip_name)))
+  ym <- sub("^M", "", regmatches(zip_name, regexpr("M\\d{6}", zip_name)))
   list(
-    var        = var,
-    year       = substr(ym, 1, 4),
-    month      = substr(ym, 5, 6),
+    var = var,
+    year = substr(ym, 1, 4),
+    month = substr(ym, 5, 6),
     year_month = ym
   )
 }
@@ -261,24 +261,39 @@ parse_lghap_zip_name <- function(zip_name) {
 #' @return Logical TRUE if count matches, FALSE otherwise.
 #' @export
 verify_lghap_zip_count <- function(zip_path) {
-  parsed       <- parse_lghap_zip_name(basename(zip_path))
-  expected     <- as.integer(
+  parsed <- parse_lghap_zip_name(basename(zip_path))
+  expected <- as.integer(
     days_in_month(as.Date(paste0(parsed$year, "-", parsed$month, "-01")))
   )
 
   zip_info <- tryCatch(
     utils::unzip(zip_path, list = TRUE),
-    error = function(e) { message("  Cannot read zip: ", e$message); NULL }
+    error = function(e) {
+      message("  Cannot read zip: ", e$message)
+      NULL
+    }
   )
-  if (is.null(zip_info)) return(FALSE)
+  if (is.null(zip_info)) {
+    return(FALSE)
+  }
 
   nc_count <- sum(grepl("\\.nc$", zip_info$Name, ignore.case = TRUE))
 
   if (nc_count == expected) {
-    message(sprintf("  Verified: %s — %d/%d daily files", basename(zip_path), nc_count, expected))
+    message(sprintf(
+      "  Verified: %s — %d/%d daily files",
+      basename(zip_path),
+      nc_count,
+      expected
+    ))
     TRUE
   } else {
-    message(sprintf("  WARNING: %s — expected %d files, found %d", basename(zip_path), expected, nc_count))
+    message(sprintf(
+      "  WARNING: %s — expected %d files, found %d",
+      basename(zip_path),
+      expected,
+      nc_count
+    ))
     FALSE
   }
 }
@@ -303,16 +318,19 @@ extract_single_lghap_zip <- function(zip_path, extract_dir) {
           "powershell",
           args = sprintf(
             "-NoProfile -Command \"Expand-Archive -Path '%s' -DestinationPath '%s' -Force\"",
-            zip_path, extract_dir
+            zip_path,
+            extract_dir
           ),
-          stdout = FALSE, stderr = FALSE
+          stdout = FALSE,
+          stderr = FALSE
         )
         res == 0
       } else {
         res <- system2(
           "unzip",
           args = c("-q", "-o", shQuote(zip_path), "-d", shQuote(extract_dir)),
-          stdout = FALSE, stderr = FALSE
+          stdout = FALSE,
+          stderr = FALSE
         )
         res == 0
       }
@@ -320,13 +338,23 @@ extract_single_lghap_zip <- function(zip_path, extract_dir) {
     error = function(e) {
       message("  Falling back to R unzip: ", e$message)
       tryCatch(
-        { utils::unzip(zip_path, exdir = extract_dir); TRUE },
-        error = function(e2) { message("  Failed: ", e2$message); FALSE }
+        {
+          utils::unzip(zip_path, exdir = extract_dir)
+          TRUE
+        },
+        error = function(e2) {
+          message("  Failed: ", e2$message)
+          FALSE
+        }
       )
     }
   )
 
-  if (isTRUE(ok)) message("  Extracted to: ", extract_dir) else message("  Failed to extract: ", basename(zip_path))
+  if (isTRUE(ok)) {
+    message("  Extracted to: ", extract_dir)
+  } else {
+    message("  Failed to extract: ", basename(zip_path))
+  }
   isTRUE(ok)
 }
 
@@ -335,11 +363,23 @@ extract_single_lghap_zip <- function(zip_path, extract_dir) {
 #' @param extract_dir Path to the directory containing extracted nc files.
 #' @export
 cleanup_lghap_extracted <- function(extract_dir) {
-  if (!dir.exists(extract_dir)) return(invisible(NULL))
-  nc_files <- list.files(extract_dir, pattern = "\\.nc$", full.names = TRUE, recursive = TRUE)
+  if (!dir.exists(extract_dir)) {
+    return(invisible(NULL))
+  }
+  nc_files <- list.files(
+    extract_dir,
+    pattern = "\\.nc$",
+    full.names = TRUE,
+    recursive = TRUE
+  )
   if (length(nc_files) > 0) {
     file.remove(nc_files)
-    message("  Deleted ", length(nc_files), " nc files from: ", basename(extract_dir))
+    message(
+      "  Deleted ",
+      length(nc_files),
+      " nc files from: ",
+      basename(extract_dir)
+    )
   }
   unlink(extract_dir, recursive = TRUE)
   message("  Removed directory: ", extract_dir)
@@ -366,9 +406,15 @@ cleanup_lghap_extracted <- function(extract_dir) {
 #' @return Invisibly, the path of the written log file.
 #' @export
 write_lghap_log <- function(
-  logs_dir, zip_name, var, year_month,
-  expected_days, nc_found, status,
-  n_rows = NA_integer_, log_lines = character()
+  logs_dir,
+  zip_name,
+  var,
+  year_month,
+  expected_days,
+  nc_found,
+  status,
+  n_rows = NA_integer_,
+  log_lines = character()
 ) {
   dir.create(logs_dir, showWarnings = FALSE, recursive = TRUE)
   log_path <- file.path(
@@ -376,14 +422,14 @@ write_lghap_log <- function(
     paste0(tools::file_path_sans_ext(zip_name), ".log")
   )
   header <- c(
-    paste0("zip: ",           zip_name),
-    paste0("var: ",           var),
-    paste0("year_month: ",    year_month),
+    paste0("zip: ", zip_name),
+    paste0("var: ", var),
+    paste0("year_month: ", year_month),
     paste0("expected_days: ", expected_days),
-    paste0("nc_found: ",      nc_found),
-    paste0("status: ",        status),
-    paste0("n_rows: ",        if (is.na(n_rows)) "NA" else as.character(n_rows)),
-    paste0("timestamp: ",     format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+    paste0("nc_found: ", nc_found),
+    paste0("status: ", status),
+    paste0("n_rows: ", if (is.na(n_rows)) "NA" else as.character(n_rows)),
+    paste0("timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
     "---"
   )
   writeLines(c(header, log_lines), log_path)
@@ -404,7 +450,11 @@ is_lghap_zip_processed <- function(logs_dir, zip_name) {
     logs_dir,
     paste0(tools::file_path_sans_ext(zip_name), ".log")
   )
-  if (!file.exists(log_path)) return(FALSE)
-  lines <- tryCatch(readLines(log_path, warn = FALSE), error = function(e) character())
+  if (!file.exists(log_path)) {
+    return(FALSE)
+  }
+  lines <- tryCatch(readLines(log_path, warn = FALSE), error = function(e) {
+    character()
+  })
   any(lines == "status: processed")
 }

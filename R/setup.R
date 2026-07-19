@@ -64,6 +64,99 @@ load_env <- function() {
   }
 }
 
+#' Register a parquet file (or folder of per-country files) as a duckdb view
+#'
+#' A single file becomes a view directly; a folder of per-country files is
+#' unioned together so it can be queried as one table. Per-country files can
+#' be mid-write while an insert script is still running, so each file's
+#' footer is checked before unioning - a partial file is excluded rather than
+#' breaking the whole view.
+#'
+#' @param con A duckdb/DBI connection.
+#' @param name View name to create.
+#' @param path A file path, or a glob (containing `*`) matching multiple files.
+#' @return Invisibly, `TRUE` if the view was created and `FALSE` if no
+#'   readable files were found.
+register_view <- function(con, name, path) {
+  is_glob <- grepl("\\*", path)
+  files <- if (is_glob) Sys.glob(path) else path[file.exists(path)]
+  if (length(files) == 0) {
+    message("Skipping '", name, "': no files found at ", path)
+    return(invisible(FALSE))
+  }
+
+  valid <- vapply(
+    files,
+    function(f) {
+      !inherits(
+        tryCatch(
+          arrow::read_parquet(f, as_data_frame = FALSE, col_select = character(0)),
+          error = function(e) e
+        ),
+        "error"
+      )
+    },
+    logical(1)
+  )
+
+  if (any(!valid)) {
+    message(
+      "Excluding unreadable file(s) from '",
+      name,
+      "': ",
+      paste(basename(files[!valid]), collapse = ", ")
+    )
+  }
+  files <- files[valid]
+  if (length(files) == 0) {
+    message("Skipping '", name, "': no readable files found at ", path)
+    return(invisible(FALSE))
+  }
+
+  file_list <- paste0("'", files, "'", collapse = ", ")
+  DBI::dbExecute(
+    con,
+    sprintf(
+      "CREATE OR REPLACE VIEW %s AS SELECT * FROM read_parquet([%s], union_by_name = true)",
+      name,
+      file_list
+    )
+  )
+  invisible(TRUE)
+}
+
+#' Connect to the dhs_geolink_db parquet warehouse
+#'
+#' Opens a duckdb connection and registers every known table in
+#' `dhs_geolink_db` as a SQL view, ready to be queried with dbplyr
+#' (`tbl(con, "psu_metadata")`, etc). Tables whose files aren't present yet
+#' are silently skipped - check `dbListTables(con)` to see what's available.
+#'
+#' @param db_dir Path to the dhs_geolink_db folder. Defaults to
+#'   `DATA_OUT_FOLDER/dhs_geolink_db`.
+#' @return An open duckdb connection with all available views registered.
+#' @export
+connect_dhs_geolink_db <- function(
+  db_dir = file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
+) {
+  con <- DBI::dbConnect(duckdb::duckdb())
+
+  tables <- list(
+    psu_metadata = file.path(db_dir, "psu_metadata.parquet"),
+    survey_metadata = file.path(db_dir, "survey_metadata.parquet"),
+    era5_t2m = file.path(db_dir, "era5_t2m", "*.parquet"),
+    era5_tp = file.path(db_dir, "era5_tp", "*.parquet"),
+    lghap_pm25 = file.path(db_dir, "lghap_pm25", "*.parquet"),
+    lghap_aod = file.path(db_dir, "lghap_aod", "*.parquet")
+  )
+
+  for (name in names(tables)) {
+    register_view(con, name, tables[[name]])
+  }
+
+  con
+}
+
 #' Extract LGHAP and ERA5-Land archives
 #'
 #' Unzips LGHAP (AOD, PM2.5) and/or ERA5-Land archives. When `exdir = NULL`

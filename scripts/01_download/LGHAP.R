@@ -5,6 +5,9 @@
 #   3. extract daily values for all DHS countries
 #   4. delete nc files to free storage
 #   5. log progress
+# Writes one parquet per country per month to DATA_IN_FOLDER/LGHAP/monthly.
+# Joining those monthly files into the lghap_pm25/lghap_aod master parquet
+# tables is scripts/02_build_master_parquet/03_insert_lghap.R.
 
 source("R/setup.R")
 source("R/lghap_download.R")
@@ -13,6 +16,11 @@ source("R/daily_master_template.R")
 load_env()
 
 download <- FALSE
+sexratio_drive <- F
+
+if (sexratio_drive) {
+  .Internal(Sys.setenv("DATA_IN_FOLDER", "/mnt/ndph/SEXRATIO/data/in"))
+}
 
 # ── Zip files ─────────────────────────────────────────────────────────────────
 
@@ -74,15 +82,27 @@ names(psu_buffered_list) <- countries
 
 # Each worker writes a per-zip plain-text log file here when it finishes.
 # Inspect this directory any time during the run to see what has completed.
-logs_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "logs")
+logs_dir <- file.path(
+  Sys.getenv("DATA_IN_FOLDER"),
+  "LGHAP",
+  "logs",
+  "processed"
+)
 
+files_processed <- list.files(
+  logs_dir,
+  pattern = "^LGHAP\\.Global_(AOD|PM25)\\.D001\\.M[0-9]{6}\\.log$",
+  full.names = TRUE
+)
+
+files_processed <- sapply(files_processed, function(f) {
+  f_ <- sub("\\.log$", ".zip", basename(f))
+  f_ <- file.path(dirname(zip_files[1]), f_)
+  return(f_)
+})
 # Pre-filter: exclude zips whose log file already records "status: processed"
 to_process <- zip_files[
-  !vapply(
-    zip_files,
-    function(z) is_lghap_zip_processed(logs_dir, basename(z)),
-    logical(1)
-  )
+  !zip_files %in% files_processed
 ]
 
 message(
@@ -279,7 +299,7 @@ if (length(to_process) > 0) {
         }
       )
 
-      if (isTRUE(process_ok)) {
+      if (isTRUE(process_ok) && !sexratio_drive) {
         capture_msgs(cleanup_lghap_extracted(extract_dir))
         log("[%s] cleaned up extracted files", zip_name)
       } else {
@@ -301,7 +321,9 @@ if (length(to_process) > 0) {
       }
 
       status <- if (isTRUE(process_ok) & extract_ok) {
-        file.remove(zip_path)
+        if (!sexratio_drive) {
+          file.remove(zip_path)
+        }
         "processed"
       } else {
         "failed_process"
@@ -366,3 +388,8 @@ if (length(to_process) > 0) {
     logs_dir
   ))
 }
+
+message(
+  "Download/extract done. Run scripts/02_build_master_parquet/03_insert_lghap.R ",
+  "to join the monthly per-country files into the lghap_pm25/lghap_aod master parquet tables."
+)

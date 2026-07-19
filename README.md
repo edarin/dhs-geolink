@@ -121,41 +121,77 @@ For more information about the errors during the processing please refer to the 
 - `R/`: package functions
 - `man/`: Rd documentation
 
-## Proposed workflow structure
+## Workflow structure
 
-Use three script layers aligned to the workflow:
+Three script layers aligned to the workflow — download source data, build it into the
+`dhs_geolink_db` parquet warehouse, then extract/summarise from that warehouse:
 
 ```text
 dhs-geolink/
 ├── .env.example
 ├── scripts/
-│   ├── 01_download/
-│   │   ├── download_acled.R
-│   │   ├── download_upcd.R
-│   │   ├── download_era5.R
-│   │   ├── download_lghap.R
-│   │   └── download_utci.R
-│   ├── 02_build_master_parquet/
-│   │   ├── build_daily_master.R
-│   │   ├── build_country_partitions.R
-│   │   └── build_exposure_partitions.R
-│   └── 03_extract_summarise/
-│       ├── extract_country_subset.R
-│       ├── summarise_monthly.R
-│       └── summarise_conflict_types.R
+│   ├── 01_download/                  # see scripts/01_download/README.md
+│   │   ├── DHS.R                     # DHS survey metadata + GPS clusters (run first)
+│   │   ├── ECMWF.R                   # ERA5-Land temperature/precipitation, per grid point
+│   │   └── LGHAP.R                   # PM2.5/AOD, per country per month
+│   ├── 02_build_master_parquet/      # see scripts/02_build_master_parquet/README.md
+│   │   ├── 01_write_dhs_parquet.R    # psu_metadata.parquet, survey_metadata.parquet
+│   │   ├── 02_insert_era5.R          # joins ECMWF.R output -> era5_t2m/, era5_tp/
+│   │   └── 03_insert_lghap.R         # joins LGHAP.R output -> lghap_pm25/, lghap_aod/
+│   └── 03_extract_summarise/         # see scripts/03_extract_summarise/README.md
+│       └── example_query_db.R        # dbplyr query examples against dhs_geolink_db
 ├── R/
-│   ├── daily_master_template.R
-│   ├── aggregate_monthly_covariates.R
-│   ├── update_linked_data.R
-│   └── paths.R
-└── output/
-    └── parquet/   # local build dir from .env (not committed)
+│   ├── setup.R                       # load_env(), connect_dhs_geolink_db(), zip helpers
+│   ├── daily_master_template.R       # buffer_psu(), extract_day()
+│   ├── ecmw_download.R               # ECMWF.R helpers
+│   └── lghap_download.R              # LGHAP.R helpers
+└── dhs_geolink_db/                   # output parquet warehouse, under DATA_OUT_FOLDER
+    ├── psu_metadata.parquet
+    ├── survey_metadata.parquet
+    ├── era5_t2m/, era5_tp/           # one parquet per DHS country code
+    └── lghap_pm25/, lghap_aod/       # one parquet per DHS country code
 ```
 
 ### `.env` convention
 
-- Set local parquet root with `DHS_GEOLINK_PARQUET_DIR`.
-- Scripts in `02_build_master_parquet/` should write partitioned parquet files under:
-  - `country=<iso3>/`
-  - `exposure=<domain>/`
-- Scripts in `03_extract_summarise/` should read only from `DHS_GEOLINK_PARQUET_DIR`.
+- Set `DATA_IN_FOLDER` (raw downloads/staging) and `DATA_OUT_FOLDER` (parquet warehouse root)
+  — see `.env.example`.
+- `02_build_master_parquet/` writes one parquet per DHS country code under
+  `DATA_OUT_FOLDER/dhs_geolink_db/<table>/<VAR>_<CC>.parquet`.
+- `03_extract_summarise/` reads only from `DATA_OUT_FOLDER/dhs_geolink_db` via
+  `connect_dhs_geolink_db()` (R/setup.R), which registers each table as a duckdb/dbplyr view.
+
+## Database: `dhs_geolink_db`
+
+`dhs_geolink_db` is a folder of parquet files, not a live database server — duckdb queries the
+files directly, and `connect_dhs_geolink_db()` (R/setup.R) registers each one as a SQL view so it
+can be queried with dbplyr instead of hand-written SQL (see
+[example_query_db.R](scripts/03_extract_summarise/example_query_db.R)).
+
+**Two kinds of tables:**
+- `psu_metadata` — one row per DHS cluster (join key: `DHSID` + `SurveyId`). Has cluster
+  coordinates, urban/rural classification, and admin codes.
+- `survey_metadata` — one row per DHS survey (join key: `SurveyId`).
+- Gridded exposure tables (`era5_t2m`, `era5_tp`, `lghap_pm25`, `lghap_aod`) — long format, one
+  row per cluster x daily date x stat (`mean`/`min`/`max`), joined to clusters on `DHSID`. Each is
+  stored as one parquet file per DHS country code (e.g. `era5_t2m/T2M_AL.parquet`), which
+  `connect_dhs_geolink_db()` unions into a single view per table.
+
+**How a cluster's exposure value is computed:** every DHS cluster is buffered (2 km for urban,
+10 km for rural — mirroring DHS's own displacement radius) and the raw raster/timeseries values that intersect the buffer are aggregated to a daily mean/min/max per cluster, weighted by area of overlap for gridded ERA5-Land points. That per-cluster-per-day aggregation is done in
+`scripts/01_download/`; `scripts/02_build_master_parquet/` only joins/concatenates the results
+into the tables above.
+
+**Variables processed** (snapshot 2026-07-19 — this is an active, incrementally-built pipeline,
+so re-run the queries in
+[example_query_db.R](scripts/03_extract_summarise/example_query_db.R) for current numbers):
+
+| Variable | Table | Countries covered | Date range |
+| --- | --- | --- | --- |
+| 2m temperature | `era5_t2m` | 62/62 (complete) | 1980–2025 |
+| Total precipitation | `era5_tp` | 62/62 (complete) | 1980–2025 |
+| AOD | `lghap_aod` | 28/62 | 2000–2024 |
+| PM2.5 | `lghap_pm25` | 1/62 (Côte d'Ivoire only) | 2000–2021 |
+
+ACLED, UPCD, and UTCI are planned (see Aim above) but no download/build scripts exist for them
+yet.
