@@ -71,7 +71,7 @@ can be queried with dbplyr instead of hand-written SQL (see
   `connect_dhs_geolink_db()` unions into a single view per table.
 
 **How a cluster's exposure value is computed:** every DHS cluster is buffered (2 km for urban,
-10 km for rural, mirroring DHS's own displacement radius) and the raw raster/timeseries values that intersect the buffer are aggregated to a daily mean/min/max per cluster, weighted by area of overlap for gridded ERA5-Land points. That per-cluster-per-day aggregation is done in
+10 km for rural, mirroring DHS's own displacement radius) and the raw raster/timeseries values that intersect the buffer are aggregated to a daily mean/min/max per cluster, weighted by area of overlap. That per-cluster-per-day aggregation is done in
 `scripts/01_download/`; `scripts/02_build_master_parquet/` only joins/concatenates the results
 into the tables above.
 
