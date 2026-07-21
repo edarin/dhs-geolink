@@ -48,7 +48,7 @@ dhs-geolink/
 ### `.env` convention
 
 - Set `DATA_IN_FOLDER` (raw downloads/staging) and `DATA_OUT_FOLDER` (parquet warehouse root),
-  see `.env.example`.
+  see `.env.example`. For researchers having access to NDPH network, set up `DATA_OUT_FOLDER` as `K:\SEXRATIO\data\out`, drive that you should have mounted first to your Windows session.
 - `02_build_master_parquet/` writes one parquet per DHS country code under
   `DATA_OUT_FOLDER/dhs_geolink_db/<table>/<VAR>_<CC>.parquet`.
 - `03_extract_summarise/` reads only from `DATA_OUT_FOLDER/dhs_geolink_db` via
