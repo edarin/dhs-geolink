@@ -73,76 +73,6 @@ write.csv(
   row.names = FALSE
 )
 
-# Generate a country overview table for the README
-
-country_overview <- gps_datasets |>
-  mutate(
-    SurveyYearLabel = if_else(
-      is.na(SurveyYearLabel) | SurveyYearLabel == "",
-      SurveyYear,
-      SurveyYearLabel
-    )
-  ) |>
-  group_by(CountryName, DHS_CountryCode) |>
-  summarise(
-    survey_types = paste(sort(unique(SurveyType)), collapse = ", "),
-    available_years = paste(sort(unique(SurveyYearLabel)), collapse = ", "),
-    n_surveys = n_distinct(SurveyId),
-    .groups = "drop"
-  ) |>
-  arrange(CountryName)
-
-lines <- c(
-  "| Country | Code | Survey types | Available years | Surveys |",
-  "| --- | --- | --- | --- | ---: |"
-)
-
-for (i in seq_len(nrow(country_overview))) {
-  row <- country_overview[i, ]
-  lines <- c(
-    lines,
-    paste0(
-      "| ",
-      row$CountryName,
-      " | ",
-      row$DHS_CountryCode,
-      " | ",
-      row$survey_types,
-      " | ",
-      row$available_years,
-      " | ",
-      row$n_surveys,
-      " |"
-    )
-  )
-}
-
-writeLines(lines, "./country_overview_table.md")
-
-log_msg(
-  "Country overview table generated with information on available GPS datasets for each country",
-  type = "INFO"
-)
-write(lines, dhs_log_path, append = TRUE)
-
-# Update README.md with the generated country overview table
-readme_path <- "README.md"
-readme_lines <- readLines(readme_path, warn = FALSE)
-table_start <- "<!-- country_overview_table:start -->"
-table_end <- "<!-- country_overview_table:end -->"
-start_idx <- match(table_start, readme_lines)
-end_idx <- match(table_end, readme_lines)
-
-if (!is.na(start_idx) && !is.na(end_idx) && end_idx > start_idx) {
-  generated_table <- readLines("./country_overview_table.md", warn = FALSE)
-  readme_lines <- c(
-    readme_lines[seq_len(start_idx)],
-    generated_table,
-    readme_lines[end_idx:length(readme_lines)]
-  )
-  writeLines(readme_lines, readme_path)
-}
-
 # Download GPS datasets with error handling and retry logic
 
 failed_downloads <- list()
@@ -565,11 +495,95 @@ log_msg(
 
 
 # Save for next step (database initialization)
+gps_clean_final <- gps_flagged |>
+  filter(in_country) |>
+  st_drop_geometry() |>
+  select(-in_country) |>
+  st_drop_geometry()
+
 saveRDS(
-  gps_flagged |>
-    filter(in_country) |>
-    st_drop_geometry() |>
-    select(-in_country) |>
-    st_drop_geometry(),
+  gps_clean_final,
   file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS", "dhs_gps_cleaned.rds")
 )
+
+# Generate a country overview table for the README
+# Cluster counts come from the final cleaned cluster set (gps_clean_final),
+# not from gps_datasets - a survey can list clusters that get dropped during
+# cleaning (missing DHSID, duplicates, outside country bounds), so counting
+# from gps_datasets would overstate what actually ends up in psu_metadata.
+
+n_clusters_by_country <- gps_clean_final |>
+  group_by(CountryName) |>
+  summarise(n_clusters = n(), .groups = "drop")
+
+country_overview <- gps_datasets |>
+  mutate(
+    SurveyYearLabel = if_else(
+      is.na(SurveyYearLabel) | SurveyYearLabel == "",
+      SurveyYear,
+      SurveyYearLabel
+    )
+  ) |>
+  group_by(CountryName, DHS_CountryCode) |>
+  summarise(
+    survey_types = paste(sort(unique(SurveyType)), collapse = ", "),
+    available_years = paste(sort(unique(SurveyYearLabel)), collapse = ", "),
+    n_surveys = n_distinct(SurveyId),
+    .groups = "drop"
+  ) |>
+  left_join(n_clusters_by_country, by = "CountryName") |>
+  mutate(n_clusters = coalesce(n_clusters, 0L)) |>
+  arrange(CountryName)
+
+lines <- c(
+  "| Country | Code | Survey types | Available years | Surveys | Clusters |",
+  "| --- | --- | --- | --- | ---: | ---: |"
+)
+
+for (i in seq_len(nrow(country_overview))) {
+  row <- country_overview[i, ]
+  lines <- c(
+    lines,
+    paste0(
+      "| ",
+      row$CountryName,
+      " | ",
+      row$DHS_CountryCode,
+      " | ",
+      row$survey_types,
+      " | ",
+      row$available_years,
+      " | ",
+      row$n_surveys,
+      " | ",
+      format(row$n_clusters, big.mark = ",", scientific = FALSE),
+      " |"
+    )
+  )
+}
+
+writeLines(lines, "./country_overview_table.md")
+
+log_msg(
+  "Country overview table generated with information on available GPS datasets for each country",
+  type = "INFO"
+)
+write(lines, dhs_log_path, append = TRUE)
+
+# Update README.md with the generated country overview table
+readme_path <- "README.md"
+readme_lines <- readLines(readme_path, warn = FALSE)
+table_start <- "<!-- country_overview_table:start -->"
+table_end <- "<!-- country_overview_table:end -->"
+start_idx <- match(table_start, readme_lines)
+end_idx <- match(table_end, readme_lines)
+
+if (!is.na(start_idx) && !is.na(end_idx) && end_idx > start_idx) {
+  generated_table <- readLines("./country_overview_table.md", warn = FALSE)
+  readme_lines <- c(
+    readme_lines[seq_len(start_idx)],
+    generated_table,
+    readme_lines[end_idx:length(readme_lines)]
+  )
+  writeLines(readme_lines, readme_path)
+}
