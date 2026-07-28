@@ -3,75 +3,85 @@ source("R/setup.R")
 ## Set up your DHS credentials
 load_env()
 
-# Set up processing log
-dhs_log_path <- file.path(
-  Sys.getenv("DATA_OUT_FOLDER"),
-  "DHS",
-  "dhs_processing_log.txt"
-)
+download <- F
 
-writeLines(
-  paste("DHS processing log —", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
-  dhs_log_path
-)
-
-log_msg <- function(..., type = "INFO") {
-  txt <- paste0("[", type, "] ", paste0(...))
-  message(txt)
-  write(c("", "", txt), dhs_log_path, append = TRUE)
-}
-
-# Configure rdhs package with DHS credentials and cache path
-
-update_rdhs_config <- FALSE
-
-if (!file.exists("rdhs.json") | update_rdhs_config) {
-  set_rdhs_config(
-    email = Sys.getenv("DHS_EMAIL"),
-    project = Sys.getenv("DHS_PROJECT"),
-    config_path = "rdhs.json",
-    cache_path = file.path(Sys.getenv("DATA_IN_FOLDER"), "rdhs_cache"),
-    global = FALSE
-  )
-}
-
-# Access DHS datasets metadata and filter for GPS datasets
-datasets <- dhs_datasets()
-
-gps_datasets <- datasets |>
-  filter(FileType == "Geographic Data") |>
-  filter(SurveyType != 'SPA') |>
-  mutate(BaseFile = toupper(gsub("\\.ZIP$", "", FileName))) |>
-  dplyr::select(
-    SurveyId,
-    SurveyType,
-    CountryName,
-    DHS_CountryCode,
-    SurveyYear,
-    SurveyYearLabel,
-    SurveyType,
-    FileName,
-    FileFormat,
-    FileSize,
-    DatasetType,
-    FileDateLastModified
+if (download) {
+  # Set up processing log
+  dhs_log_path <- file.path(
+    Sys.getenv("DATA_OUT_FOLDER"),
+    "DHS",
+    "dhs_processing_log.txt"
   )
 
-# write metadata about the GPS datasets to a file for later used
-dir.create(
-  file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS"),
-  showWarnings = FALSE,
-  recursive = TRUE
-)
-write.csv(
-  gps_datasets,
-  file.path(
+  writeLines(
+    paste("DHS processing log —", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+    dhs_log_path
+  )
+
+  log_msg <- function(..., type = "INFO") {
+    txt <- paste0("[", type, "] ", paste0(...))
+    message(txt)
+    write(c("", "", txt), dhs_log_path, append = TRUE)
+  }
+
+  # Configure rdhs package with DHS credentials and cache path
+
+  update_rdhs_config <- FALSE
+
+  if (!file.exists("rdhs.json") | update_rdhs_config) {
+    set_rdhs_config(
+      email = Sys.getenv("DHS_EMAIL"),
+      project = Sys.getenv("DHS_PROJECT"),
+      config_path = "rdhs.json",
+      cache_path = file.path(Sys.getenv("DATA_IN_FOLDER"), "rdhs_cache"),
+      global = FALSE
+    )
+  }
+
+  # Access DHS datasets metadata and filter for GPS datasets
+  datasets <- dhs_datasets()
+
+  gps_datasets <- datasets |>
+    filter(FileType == "Geographic Data") |>
+    filter(SurveyType != 'SPA') |>
+    mutate(BaseFile = toupper(gsub("\\.ZIP$", "", FileName))) |>
+    dplyr::select(
+      SurveyId,
+      SurveyType,
+      CountryName,
+      DHS_CountryCode,
+      SurveyYear,
+      SurveyYearLabel,
+      SurveyType,
+      FileName,
+      FileFormat,
+      FileSize,
+      DatasetType,
+      FileDateLastModified
+    )
+
+  # write metadata about the GPS datasets to a file for later used
+  dir.create(
+    file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS"),
+    showWarnings = FALSE,
+    recursive = TRUE
+  )
+  write.csv(
+    gps_datasets,
+    file.path(
+      Sys.getenv("DATA_OUT_FOLDER"),
+      "DHS",
+      "gps_datasets_metadata.csv"
+    ),
+    row.names = FALSE
+  )
+} else {
+  gps_datasets <- read_csv(file.path(
     Sys.getenv("DATA_OUT_FOLDER"),
     "DHS",
     "gps_datasets_metadata.csv"
-  ),
-  row.names = FALSE
-)
+  ))
+}
 
 # Download GPS datasets with error handling and retry logic
 
