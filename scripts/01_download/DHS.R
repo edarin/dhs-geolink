@@ -441,6 +441,12 @@ gps_flagged <- st_as_sf(gps_flagged) |>
     )
   )
 
+##
+# library(tmap)
+# tmap_mode('view')
+# tm_shape(gps_flagged |> filter(in_country == F)) +
+#   tm_dots()
+###
 n_bad <- sum(!gps_flagged$in_country, na.rm = TRUE)
 n_unknown <- sum(is.na(gps_flagged$in_country))
 
@@ -518,7 +524,7 @@ n_clusters_by_country <- gps_clean_final |>
 
 country_overview <- gps_datasets |>
   mutate(
-    SurveyYearLabel = if_else(
+    SurveyYearLabel = ifelse(
       is.na(SurveyYearLabel) | SurveyYearLabel == "",
       SurveyYear,
       SurveyYearLabel

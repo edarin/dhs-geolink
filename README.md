@@ -120,7 +120,7 @@ The country-level overview below is generated directly from [country_overview_ta
 | Dominican Republic | DR | DHS, SPE | 2007, 2013 | 3 | 2,063 |
 | Egypt | EG | DHS | 1992, 1995, 2000, 2003, 2005, 2008, 2014 | 7 | 7,769 |
 | Eswatini | SZ | DHS | 2006-07 | 1 | 270 |
-| Ethiopia | ET | DHS | 2000, 2005, 2011, 2016, 2019 | 5 | 2,561 |
+| Ethiopia | ET | DHS | 2000, 2005, 2011, 2016, 2019, 2024-25 | 6 | 3,358 |
 | Gabon | GA | DHS | 2012, 2019-21 | 2 | 722 |
 | Gambia | GM | DHS | 2019-20 | 1 | 280 |
 | Ghana | GH | DHS, MIS, OTH | 1993, 1998, 2003, 2008, 2014, 2016, 2017, 2019, 2022 | 9 | 3,936 |
