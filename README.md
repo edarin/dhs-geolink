@@ -98,7 +98,7 @@ surveys are written to `dhs_geolink_db/dhs_br_dob` in addition to the standard
 The country-level overview below is generated directly from [dob_overview_table.md](dob_overview_table.md) by [scripts/01_download/DHS_br.R](scripts/01_download/DHS_br.R).
 
 <!-- dob_overview_table:start -->
-| Country | Code | Surveys with DOB | Total surveys | Years with DOB |
+| Country | Code | Surveys with DOB | Total surveys with GPS | Years with DOB |
 | --- | --- | ---: | ---: | --- |
 | Albania | AL | 1 | 2 | 2017 |
 | Angola | AO | 2 | 3 | 2015, 2023 |
