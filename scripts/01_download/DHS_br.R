@@ -54,6 +54,7 @@ Sys.setenv(rdhs_LOUD_DOWNLOAD = TRUE)
 # bord   = Birth order
 # b11    = Previous birth interval (months)
 # b0     = Multiple birth indicator
+# b18    = Child's date of birth (CDC)
 #          0 = singleton
 #          >0 = multiple birth (twins, triplets, etc.)
 
@@ -63,11 +64,11 @@ variables_of_interest <- c(
   "v001",
   "v002",
   "v003",
-  "v000",
+  # "v000",
 
   # Geography
-  "v101",
-  "v025",
+  # "v101",
+  # "v025",
 
   # Maternal
   "v011",
@@ -83,6 +84,7 @@ variables_of_interest <- c(
   "b3",
   "b4",
   "b11",
+  'b18',
   "bord",
   "b0"
 )
@@ -181,25 +183,118 @@ br_all[survey_cc, DHS_CountryCode := i.DHS_CountryCode, on = "SurveyId"]
 missing_cc <- unique(br_all[is.na(DHS_CountryCode), SurveyId])
 if (length(missing_cc) > 0) {
   message(
-    "Warning: no DHS_CountryCode found for SurveyId(s): ",
+    "Warning: no GPS found for SurveyId(s): ",
     paste(missing_cc, collapse = ", ")
   )
 }
+
+br_all <- br_all[!is.na(DHS_CountryCode),]
 
 dhs_br_dir <- file.path(
   Sys.getenv("DATA_OUT_FOLDER"),
   "dhs_geolink_db",
   "dhs_br"
 )
+dhs_br_dob_dir <- file.path(
+  Sys.getenv("DATA_OUT_FOLDER"),
+  "dhs_geolink_db",
+  "dhs_br_dob"
+)
 dir.create(dhs_br_dir, showWarnings = FALSE, recursive = TRUE)
+dir.create(dhs_br_dob_dir, showWarnings = FALSE, recursive = TRUE)
+survey_ids_dob <- br_all[!is.na(b18), 'SurveyId'] |> unique()
 
-for (cc in sort(unique(na.omit(br_all$DHS_CountryCode)))) {
-  write_parquet(
-    br_all[DHS_CountryCode == cc][,
-      -c('CountryName', 'SurveyYear', 'DHS_CountryCode', 'v101', 'v000', 'v025')
-    ],
-    file.path(dhs_br_dir, sprintf("BR_%s.parquet", cc))
+# Generate a DOB (b18) coverage overview table for the README, mirroring the
+# country_overview_table generated in DHS_gps.R.
+dob_overview <- br_all |>
+  distinct(SurveyId, CountryName, DHS_CountryCode, SurveyYear) |>
+  mutate(has_dob = SurveyId %in% survey_ids_dob$SurveyId) |>
+  group_by(CountryName, DHS_CountryCode) |>
+  summarise(
+    n_surveys = n_distinct(SurveyId),
+    n_surveys_dob = n_distinct(SurveyId[has_dob]),
+    years_with_dob = paste(sort(unique(SurveyYear[has_dob])), collapse = ", "),
+    .groups = "drop"
+  ) |>
+  arrange(CountryName) |> 
+  filter(n_surveys_dob>0)
+
+dob_lines <- c(
+  "| Country | Code | Surveys with DOB | Total surveys | Years with DOB |",
+  "| --- | --- | ---: | ---: | --- |"
+)
+
+for (i in seq_len(nrow(dob_overview))) {
+  row <- dob_overview[i, ]
+  dob_lines <- c(
+    dob_lines,
+    paste0(
+      "| ",
+      row$CountryName,
+      " | ",
+      row$DHS_CountryCode,
+      " | ",
+      row$n_surveys_dob,
+      " | ",
+      row$n_surveys,
+      " | ",
+      row$years_with_dob,
+      " |"
+    )
   )
+}
+
+writeLines(dob_lines, "./dob_overview_table.md")
+
+# Update README.md with the generated DOB overview table
+readme_path <- "README.md"
+readme_lines <- readLines(readme_path, warn = FALSE)
+dob_table_start <- "<!-- dob_overview_table:start -->"
+dob_table_end <- "<!-- dob_overview_table:end -->"
+dob_start_idx <- match(dob_table_start, readme_lines)
+dob_end_idx <- match(dob_table_end, readme_lines)
+
+if (!is.na(dob_start_idx) && !is.na(dob_end_idx) && dob_end_idx > dob_start_idx) {
+  readme_lines <- c(
+    readme_lines[seq_len(dob_start_idx)],
+    dob_lines,
+    readme_lines[dob_end_idx:length(readme_lines)]
+  )
+  writeLines(readme_lines, readme_path)
+}
+
+for (cc in sort(unique(br_all$DHS_CountryCode))) {
+  br_ctry <- br_all[DHS_CountryCode == cc]
+  if (any(!is.na(br_ctry$b18))) {
+        write_parquet(
+      br_ctry[SurveyId %in% survey_ids_dob,
+        -c(
+          'CountryName',
+          'SurveyYear',
+          'DHS_CountryCode',
+          'v101',
+          'v000',
+          'v025'
+        )
+      ],
+      file.path(dhs_br_dob_dir, sprintf("BR_%s.parquet", cc))
+    )
+  }
+    write_parquet(
+      br_ctry[,
+        -c(
+          'CountryName',
+          'SurveyYear',
+          'DHS_CountryCode',
+          'v101',
+          'v000',
+          'v025',
+          'b18'
+        )
+      ],
+      file.path(dhs_br_dir, sprintf("BR_%s.parquet", cc))
+    )
+  }
 }
 
 message(sprintf(
