@@ -16,7 +16,17 @@ source("R/daily_master_template.R")
 load_env()
 
 download <- FALSE
-sexratio_drive <- F
+sexratio_drive <- T
+
+# One-off re-run for countries that gained a new survey after the original
+# full extraction (e.g. Ethiopia's 2024/2025 survey, DHSID prefix ET2024).
+# NULL processes every country as usual, using the normal log-based skip.
+# When set, the "already done" check below instead looks at whether the
+# country's existing monthly file already contains new_survey_prefix, since
+# every zip is already logged as "processed" from the original full run
+# and would otherwise be skipped entirely.
+countries_filter <- "Ethiopia"
+new_survey_prefix <- "ET2024"
 
 if (sexratio_drive) {
   .Internal(Sys.setenv("DATA_IN_FOLDER", "/mnt/ndph/SEXRATIO/data/in"))
@@ -69,6 +79,10 @@ message(
 
 countries <- sort(unique(dhs$CountryName))
 
+if (!is.null(countries_filter)) {
+  countries <- intersect(countries, countries_filter)
+}
+
 # Precompute buffered PSUs for all countries once (expensive, do it once)
 message("Buffering PSUs for ", length(countries), " countries...")
 psu_buffered_list <- lapply(countries, function(country) {
@@ -89,21 +103,52 @@ logs_dir <- file.path(
   "processed"
 )
 
-files_processed <- list.files(
-  logs_dir,
-  pattern = "^LGHAP\\.Global_(AOD|PM25)\\.D001\\.M[0-9]{6}\\.log$",
-  full.names = TRUE
-)
+monthly_base <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "monthly")
 
-files_processed <- sapply(files_processed, function(f) {
-  f_ <- sub("\\.log$", ".zip", basename(f))
-  f_ <- file.path(dirname(zip_files[1]), f_)
-  return(f_)
-})
-# Pre-filter: exclude zips whose log file already records "status: processed"
-to_process <- zip_files[
-  !zip_files %in% files_processed
-]
+if (!is.null(countries_filter)) {
+  # Every zip is already logged as "processed" from the original full run,
+  # so the log-based skip below would exclude everything. Instead, check
+  # the filtered country's own monthly output: a zip still needs (re)work
+  # if that file is missing or doesn't yet contain new_survey_prefix.
+  message(sprintf(
+    "countries_filter active (%s) — checking existing monthly files for %s",
+    paste(countries_filter, collapse = ", "),
+    new_survey_prefix
+  ))
+  needs_rerun <- vapply(zip_files, function(zip_path) {
+    parsed <- parse_lghap_zip_name(basename(zip_path))
+    out_file <- file.path(
+      monthly_base,
+      paste0("lghap_", parsed$var),
+      paste0(countries_filter[1], "_", parsed$year_month, ".parquet")
+    )
+    if (!file.exists(out_file)) {
+      return(TRUE)
+    }
+    d <- tryCatch(
+      arrow::read_parquet(out_file, col_select = "DHSID"),
+      error = function(e) NULL
+    )
+    is.null(d) || !any(substr(d$DHSID, 1, 6) == new_survey_prefix)
+  }, logical(1))
+  to_process <- zip_files[needs_rerun]
+} else {
+  files_processed <- list.files(
+    logs_dir,
+    pattern = "^LGHAP\\.Global_(AOD|PM25)\\.D001\\.M[0-9]{6}\\.log$",
+    full.names = TRUE
+  )
+
+  files_processed <- sapply(files_processed, function(f) {
+    f_ <- sub("\\.log$", ".zip", basename(f))
+    f_ <- file.path(dirname(zip_files[1]), f_)
+    return(f_)
+  })
+  # Pre-filter: exclude zips whose log file already records "status: processed"
+  to_process <- zip_files[
+    !zip_files %in% files_processed
+  ]
+}
 
 message(
   "Already done: ",
@@ -114,8 +159,6 @@ message(
   length(to_process),
   " zips"
 )
-
-monthly_base <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "monthly")
 
 # ── Process zip files in parallel ─────────────────────────────────────────────
 
@@ -360,7 +403,8 @@ if (length(to_process) > 0) {
       psu_buffered_list = psu_buffered_list,
       countries = countries,
       monthly_base = monthly_base,
-      logs_dir = logs_dir
+      logs_dir = logs_dir,
+      sexratio_drive = sexratio_drive
     ),
     future.packages = c(
       "arrow",

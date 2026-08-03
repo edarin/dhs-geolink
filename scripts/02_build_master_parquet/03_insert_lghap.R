@@ -27,6 +27,18 @@
 source(here::here("R/setup.R"))
 load_env()
 
+# One-off re-run to rebuild only the countries whose monthly files were just
+# refreshed on the sexratio drive (see scripts/01_download/LGHAP.R's
+# countries_filter) — e.g. Ethiopia after its 2024/2025 survey backfill.
+# NULL rebuilds every country as usual. Output still goes to the normal
+# local DATA_OUT_FOLDER, unaffected by sexratio_drive.
+sexratio_drive <- T
+countries_filter <- "Ethiopia"
+
+if (sexratio_drive) {
+  .Internal(Sys.setenv("DATA_IN_FOLDER", "/mnt/ndph/SEXRATIO/data/in"))
+}
+
 monthly_base <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "monthly")
 out_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 
@@ -61,6 +73,10 @@ for (var in lghap_vars) {
   )
   base_names <- basename(monthly_files)
   var_countries <- sort(unique(sub("_[0-9]{6}\\.parquet$", "", base_names)))
+
+  if (!is.null(countries_filter)) {
+    var_countries <- intersect(var_countries, countries_filter)
+  }
 
   message(sprintf(
     "  %s: joining %d countries (%d monthly files) from %s",
