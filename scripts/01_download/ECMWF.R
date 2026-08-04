@@ -430,26 +430,14 @@ if (check) {
   writeLines(bad_stems, here::here("logs", "ecmwf_check", "bad_stems.txt"))
   cluster_grid_map_db_failed <- cluster_grid_map_db |>
     filter(file_stem %in% bad_stems)
-  tmap_mode('view')
-  tm_shape(st_as_sf(
-    clusters |> filter(DHSID == 'AL200800000006'),
-    coords = c("LONGNUM", "LATNUM"),
-    crs = 4326
-  )) +
-    tm_dots(size = 1, col = "red") +
-    tm_shape(st_as_sf(
-      cluster_grid_map |> filter(DHSID == 'AL200800000006'),
-      coords = c("lon_snap", "lat_snap"),
-      crs = 4326
-    )) +
-    tm_dots(size = 1, col = "red") +
-    tm_shape(st_as_sf(
-      cluster_grid_map_db |> filter(file_source == 'ALGE51FL'),
-      coords = c("lon_snap", "lat_snap"),
-      crs = 4326
-    )) +
-    tm_dots(size = 0.5, col = "blue") +
-    tm_layout(main.title = "ERA5-Land grid points with bad parquet schema")
+  # tmap_mode('view')
+  # tm_shape(st_as_sf(
+  #   cluster_grid_map_db_failed,
+  #   coords = c("lon_snap", "lat_snap"),
+  #   crs = 4326
+  # )) +
+  #   tm_dots(size = 1, col = "red") +
+  #   tm_layout(main.title = "ERA5-Land grid points with bad parquet schema")
 } else {
   message("Skipping check. Set check=TRUE to enable.")
 }

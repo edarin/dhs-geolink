@@ -144,6 +144,25 @@ The country-level overview below is generated directly from [dob_overview_table.
 <!-- dob_overview_table:end -->
 
 
+## Birth exposure linkage (`br_dob_<variable>`)
+
+For each variable, [scripts/03_extract_summarise/insert_br_dob_exposure.R](scripts/03_extract_summarise/insert_br_dob_exposure.R)
+links births in `dhs_geolink_db/dhs_br_dob` (see DOB coverage above) to their cluster's weekly
+exposure history, keeping only births whose full 364-day pre-birth window fits inside that
+variable's exposure date coverage. The table below counts, per variable, how many clusters and
+births made it into `dhs_geolink_db/br_dob_<variable>/` across all countries processed so far.
+
+The table below is generated directly from [br_dob_exposure_overview_table.md](br_dob_exposure_overview_table.md) by [scripts/03_extract_summarise/insert_br_dob_exposure.R](scripts/03_extract_summarise/insert_br_dob_exposure.R).
+
+<!-- br_dob_exposure_overview_table:start -->
+| Variable | Countries processed | Clusters | Births |
+| --- | ---: | ---: | ---: |
+| PM25 | 41 | 64,127 | 2,717,102 |
+| AOD | 0 | 0 | 0 |
+| T2M | 41 | 63,406 | 3,461,051 |
+| TP | 0 | 0 | 0 |
+<!-- br_dob_exposure_overview_table:end -->
+
 ## DHS GPS survey inventory
 
 This repo also keeps an inventory of DHS surveys that have GPS cluster data.

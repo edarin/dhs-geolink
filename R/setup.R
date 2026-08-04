@@ -147,7 +147,10 @@ connect_dhs_geolink_db <- function(
     era5_t2m = file.path(db_dir, "era5_t2m", "*.parquet"),
     era5_tp = file.path(db_dir, "era5_tp", "*.parquet"),
     lghap_pm25 = file.path(db_dir, "lghap_pm25", "*.parquet"),
-    lghap_aod = file.path(db_dir, "lghap_aod", "*.parquet")
+    lghap_aod = file.path(db_dir, "lghap_aod", "*.parquet"),
+    br_dob = file.path(db_dir, "dhs_br_dob", "*.parquet"),
+    br_dob_pm25 = file.path(db_dir, "br_dob_pm25", "*.parquet"),
+    br_dob_t2m = file.path(db_dir, "br_dob_t2m", "*.parquet")
   )
 
   for (name in names(tables)) {

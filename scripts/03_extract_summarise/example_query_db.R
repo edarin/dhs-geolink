@@ -14,6 +14,13 @@
 #   - era5_tp:         daily precipitation stats per cluster (join key: DHSID)
 #   - lghap_PM25:      daily PM2.5 stats per cluster        (join key: DHSID)
 #   - lghap_AOD:       daily AOD stats per cluster           (join key: DHSID)
+#   - br_dob:          one row per birth with an exact date of birth (b18),
+#                        the maternal/child covariates from BR              (join key: SurveyId, caseid, bord; DHSCLUST -> psu_metadata)
+#   - br_dob_pm25:     52 pre-birth weekly PM2.5 stats per birth
+#                        (join key: SurveyId, caseid, bord -> birth;
+#                         DHSID -> cluster/psu_metadata)
+#   - br_dob_t2m:      52 pre-birth weekly temperature stats per birth
+#                        (same join keys as br_dob_pm25)
 
 source(here::here("R/setup.R"))
 load_env()
@@ -167,6 +174,93 @@ if (all(c("lghap_pm25", "lghap_aod") %in% available)) {
     select(DHSID, date, mean_pm25, mean_aod) |>
     arrange(DHSID, date) |>
     head(10) |>
+    collect()
+}
+
+# ── 8. Pre-birth weekly PM2.5 exposure for one survey's births ──────────────
+#      br_dob_pm25 is already long (one row per birth x week x stat) - no
+#      join needed to see it, but note it only covers births with an exact
+#      Century Day Code of birth (b18), i.e. the countries/surveys listed in
+#      dhs_br_dob (see scripts/01_download/DHS_br.R and
+#      scripts/03_extract_summarise/insert_br_dob_exposure.R) ────────────────
+
+if ("br_dob_pm25" %in% available) {
+  br_dob_pm25 <- tbl(con, "br_dob_pm25")
+
+  br_dob_pm25 |>
+    filter(SurveyId == "AL2017DHS") |>
+    arrange(caseid, bord, week, stat) |>
+    head(15) |>
+    collect()
+}
+
+# ── 9. Wide per-birth-week shape (mean/min/max as columns) ──────────────────
+#      The long format is convenient for storage, but analysis usually wants
+#      one row per birth-week with a column per stat - pivot_wider() does
+#      that after collect()ing (dbplyr can't push PIVOT through duckdb here).
+
+if ("br_dob_pm25" %in% available) {
+  br_dob_pm25 |>
+    filter(SurveyId == "AL2017DHS") |>
+    collect() |>
+    tidyr::pivot_wider(
+      id_cols = c(SurveyId, caseid, bord, DHSID, week),
+      names_from = stat,
+      names_prefix = "pm25_",
+      values_from = value
+    ) |>
+    arrange(caseid, bord, week) |>
+    head(10)
+}
+
+# ── 10. Join a birth's exposure history back to cluster geography ──────────
+#       (join key: DHSID -> psu_metadata) ───────────────────────────────────
+
+if (all(c("br_dob_pm25", "psu_metadata") %in% available)) {
+  br_dob_pm25 |>
+    filter(SurveyId == "AL2017DHS", stat == "mean", week == 1) |>
+    inner_join(psu_metadata, by = c("SurveyId", "DHSID")) |>
+    select(caseid, bord, DHSID, URBAN_RURA, ADM1FIPSNA, value) |>
+    arrange(caseid, bord) |>
+    head(10) |>
+    collect()
+}
+
+# ── 11. Combine PM2.5 and temperature exposure for the same births ─────────
+#       (join key: SurveyId, caseid, bord, DHSID, week) ─────────────────────
+
+if (all(c("br_dob_pm25", "br_dob_t2m") %in% available)) {
+  br_dob_t2m <- tbl(con, "br_dob_t2m")
+
+  pm25_weekly_mean <- br_dob_pm25 |>
+    filter(stat == "mean") |>
+    select(SurveyId, caseid, bord, DHSID, week, mean_pm25 = value)
+
+  t2m_weekly_mean <- br_dob_t2m |>
+    filter(stat == "mean") |>
+    select(SurveyId, caseid, bord, DHSID, week, mean_t2m = value)
+
+  pm25_weekly_mean |>
+    inner_join(t2m_weekly_mean, by = c("SurveyId", "caseid", "bord", "DHSID", "week")) |>
+    filter(SurveyId == "AL2017DHS") |>
+    arrange(caseid, bord, week) |>
+    head(10) |>
+    collect()
+}
+
+# ── 12. Join a birth's exposure history back to its own covariates ─────────
+#       (join key: SurveyId, caseid, bord) - e.g. mean PM2.5 in the week
+#       right before birth (week 1) by child's sex (b4: 1 = male, 2 = female)
+
+if (all(c("br_dob_pm25", "br_dob") %in% available)) {
+  br_dob <- tbl(con, "br_dob")
+
+  br_dob_pm25 |>
+    filter(stat == "mean", week == 1) |>
+    inner_join(br_dob, by = c("SurveyId", "caseid", "bord")) |>
+    filter(SurveyId == "AL2017DHS") |>
+    group_by(b4) |>
+    summarise(mean_pm25_week1 = mean(value, na.rm = TRUE), n = n(), .groups = "drop") |>
     collect()
 }
 
