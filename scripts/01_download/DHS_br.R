@@ -188,21 +188,10 @@ if (length(missing_cc) > 0) {
   )
 }
 
-br_all <- br_all[!is.na(DHS_CountryCode),]
+br_all <- br_all[!is.na(DHS_CountryCode), ]
 
-dhs_br_dir <- file.path(
-  Sys.getenv("DATA_OUT_FOLDER"),
-  "dhs_geolink_db",
-  "dhs_br"
-)
-dhs_br_dob_dir <- file.path(
-  Sys.getenv("DATA_OUT_FOLDER"),
-  "dhs_geolink_db",
-  "dhs_br_dob"
-)
-dir.create(dhs_br_dir, showWarnings = FALSE, recursive = TRUE)
-dir.create(dhs_br_dob_dir, showWarnings = FALSE, recursive = TRUE)
-survey_ids_dob <- br_all[!is.na(b18), 'SurveyId'] |> unique()
+
+survey_ids_dob <- br_all[!is.na(b18), 'SurveyId'][[1]] |> unique()
 
 # Generate a DOB (b18) coverage overview table for the README, mirroring the
 # country_overview_table generated in DHS_gps.R.
@@ -216,8 +205,8 @@ dob_overview <- br_all |>
     years_with_dob = paste(sort(unique(SurveyYear[has_dob])), collapse = ", "),
     .groups = "drop"
   ) |>
-  arrange(CountryName) |> 
-  filter(n_surveys_dob>0)
+  arrange(CountryName) |>
+  filter(n_surveys_dob > 0)
 
 dob_lines <- c(
   "| Country | Code | Surveys with DOB | Total surveys | Years with DOB |",
@@ -254,7 +243,9 @@ dob_table_end <- "<!-- dob_overview_table:end -->"
 dob_start_idx <- match(dob_table_start, readme_lines)
 dob_end_idx <- match(dob_table_end, readme_lines)
 
-if (!is.na(dob_start_idx) && !is.na(dob_end_idx) && dob_end_idx > dob_start_idx) {
+if (
+  !is.na(dob_start_idx) && !is.na(dob_end_idx) && dob_end_idx > dob_start_idx
+) {
   readme_lines <- c(
     readme_lines[seq_len(dob_start_idx)],
     dob_lines,
@@ -262,40 +253,46 @@ if (!is.na(dob_start_idx) && !is.na(dob_end_idx) && dob_end_idx > dob_start_idx)
   )
   writeLines(readme_lines, readme_path)
 }
-
+dhs_br_dir <- file.path(
+  Sys.getenv("DATA_OUT_FOLDER"),
+  "dhs_geolink_db",
+  "dhs_br"
+)
+dhs_br_dob_dir <- file.path(
+  Sys.getenv("DATA_OUT_FOLDER"),
+  "dhs_geolink_db",
+  "dhs_br_dob"
+)
+dir.create(dhs_br_dir, showWarnings = FALSE, recursive = TRUE)
+dir.create(dhs_br_dob_dir, showWarnings = FALSE, recursive = TRUE)
 for (cc in sort(unique(br_all$DHS_CountryCode))) {
   br_ctry <- br_all[DHS_CountryCode == cc]
   if (any(!is.na(br_ctry$b18))) {
-        write_parquet(
-      br_ctry[SurveyId %in% survey_ids_dob,
+    write_parquet(
+      br_ctry[
+        SurveyId %in% survey_ids_dob,
         -c(
           'CountryName',
           'SurveyYear',
-          'DHS_CountryCode',
-          'v101',
-          'v000',
-          'v025'
+          'DHS_CountryCode'
         )
       ],
       file.path(dhs_br_dob_dir, sprintf("BR_%s.parquet", cc))
     )
   }
-    write_parquet(
-      br_ctry[,
-        -c(
-          'CountryName',
-          'SurveyYear',
-          'DHS_CountryCode',
-          'v101',
-          'v000',
-          'v025',
-          'b18'
-        )
-      ],
-      file.path(dhs_br_dir, sprintf("BR_%s.parquet", cc))
-    )
-  }
+  write_parquet(
+    br_ctry[,
+      -c(
+        'CountryName',
+        'SurveyYear',
+        'DHS_CountryCode',
+        'b18'
+      )
+    ],
+    file.path(dhs_br_dir, sprintf("BR_%s.parquet", cc))
+  )
 }
+
 
 message(sprintf(
   "Wrote %d per-country BR parquet file(s) to %s",
