@@ -175,6 +175,12 @@ coverage. The table below counts, per variable, how many clusters and births mad
 The table below is generated directly from [br_mob_exposure_overview_table.md](br_mob_exposure_overview_table.md) by [scripts/03_extract_summarise/insert_br_mob_exposure.R](scripts/03_extract_summarise/insert_br_mob_exposure.R).
 
 <!-- br_mob_exposure_overview_table:start -->
+| Variable | Countries processed | Clusters | Births |
+| --- | ---: | ---: | ---: |
+| PM25 | 61 | 155,554 | 5,198,888 |
+| AOD | 0 | 0 | 0 |
+| T2M | 61 | 166,003 | 9,119,535 |
+| TP | 0 | 0 | 0 |
 <!-- br_mob_exposure_overview_table:end -->
 
 ## DHS GPS survey inventory
