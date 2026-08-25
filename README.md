@@ -157,11 +157,25 @@ The table below is generated directly from [br_dob_exposure_overview_table.md](b
 <!-- br_dob_exposure_overview_table:start -->
 | Variable | Countries processed | Clusters | Births |
 | --- | ---: | ---: | ---: |
-| PM25 | 41 | 64,127 | 2,717,102 |
+| PM25 | 41 | 64,986 | 2,775,487 |
 | AOD | 0 | 0 | 0 |
-| T2M | 41 | 63,406 | 3,461,051 |
+| T2M | 41 | 64,265 | 3,515,804 |
 | TP | 0 | 0 | 0 |
 <!-- br_dob_exposure_overview_table:end -->
+
+## Birth exposure linkage (`br_mob_<variable>`)
+
+For each variable, [scripts/03_extract_summarise/insert_br_mob_exposure.R](scripts/03_extract_summarise/insert_br_mob_exposure.R)
+links births in `dhs_geolink_db/dhs_br` (using `b3`, the Century Month Code of birth, which unlike
+`b18` is populated for essentially every BR record) to their cluster's monthly exposure history,
+keeping only births whose full 12-month pre-birth window fits inside that variable's exposure date
+coverage. The table below counts, per variable, how many clusters and births made it into
+`dhs_geolink_db/br_mob_<variable>/` across all countries processed so far.
+
+The table below is generated directly from [br_mob_exposure_overview_table.md](br_mob_exposure_overview_table.md) by [scripts/03_extract_summarise/insert_br_mob_exposure.R](scripts/03_extract_summarise/insert_br_mob_exposure.R).
+
+<!-- br_mob_exposure_overview_table:start -->
+<!-- br_mob_exposure_overview_table:end -->
 
 ## DHS GPS survey inventory
 
