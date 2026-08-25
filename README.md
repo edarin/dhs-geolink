@@ -160,7 +160,7 @@ The table below is generated directly from [br_dob_exposure_overview_table.md](b
 | PM25 | 41 | 64,986 | 2,775,487 |
 | AOD | 0 | 0 | 0 |
 | T2M | 41 | 64,265 | 3,515,804 |
-| TP | 0 | 0 | 0 |
+| TP | 41 | 64,265 | 3,515,804 |
 <!-- br_dob_exposure_overview_table:end -->
 
 ## Birth exposure linkage (`br_mob_<variable>`)
@@ -180,7 +180,7 @@ The table below is generated directly from [br_mob_exposure_overview_table.md](b
 | PM25 | 61 | 155,554 | 5,198,888 |
 | AOD | 0 | 0 | 0 |
 | T2M | 61 | 166,003 | 9,119,535 |
-| TP | 0 | 0 | 0 |
+| TP | 61 | 166,003 | 9,119,535 |
 <!-- br_mob_exposure_overview_table:end -->
 
 ## DHS GPS survey inventory

@@ -38,7 +38,7 @@ exposure_sources <- list(
 )
 
 # Which variables to process this run.
-vars_to_process <- c("PM25", "T2M")
+vars_to_process <- c("PM25", "T2M", "TP")
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 br_dir <- file.path(db_base, "dhs_br")

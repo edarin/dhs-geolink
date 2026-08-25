@@ -35,7 +35,7 @@ exposure_sources <- list(
 )
 
 # Which variables to process this run.
-vars_to_process <- c("PM25", "T2M")
+vars_to_process <- c("PM25", "T2M", "TP")
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 br_dob_dir <- file.path(db_base, "dhs_br_dob")
@@ -89,7 +89,7 @@ link_birth_exposure <- function(var) {
     # IA without ever logging an "ERROR processing" line. memory_limit plus a
     # temp_directory lets DuckDB spill to disk instead.
     spill_dir <- file.path(
-      Sys.getenv("DATA_IN_FOLDER"),
+      Sys.getenv("ERA5_SPILL_DIR"),
       "duckdb_spill",
       "br_dob_exposure",
       sprintf("%s_%s", var, cc)
