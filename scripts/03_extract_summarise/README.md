@@ -20,6 +20,7 @@ in `example_query_db.R` for current numbers.
 | `era5_tp`          | country, DHSID, file_source, date, variable, stat, value                 | 8,918,383,986 | 1980-01-01 to 2025-12-31 | 175,548  | 62        |
 | `lghap_pm25`       | country, DHSID, file_source, date, variable, stat, value                 | 30,520,728    | 2000-01-01 to 2021-12-31 | 1,266    | 1         |
 | `lghap_aod`        | country, DHSID, file_source, date, variable, stat, value                 | 1,366,896,024 | 2000-01-01 to 2024-12-31 | 49,894   | 28        |
+| `t2m_climatology`  | DHSID, file_source, stat, percentile, threshold_k                        | —             | 1980-2010 reference period | —      | —         |
 
 Notes:
 - `era5_t2m`/`era5_tp` cover all 62 countries in `psu_metadata`; the LGHAP tables (PM2.5, AOD)
@@ -28,3 +29,9 @@ Notes:
   errored out during extraction.
 - `stat` is one of `mean`, `min`, `max`, computed per cluster per day from the buffered PSU
   polygon (2 km urban / 10 km rural).
+- `t2m_climatology` (built by
+  [`scripts/02_build_master_parquet/04_insert_t2m_climatology.R`](../02_build_master_parquet/04_insert_t2m_climatology.R))
+  holds, per `(DHSID, file_source, stat)`, the 9 decile cutoffs (`percentile` 10..90,
+  `threshold_k` in Kelvin) of that cluster/stat's daily `era5_t2m` distribution over 1980-2010.
+  It's a reference table, not an exposure timeseries — used to define the "relative bin" metric
+  in `br_dob_t2m_bins`/`br_mob_t2m_bins` (see root [README.md](../../README.md)).

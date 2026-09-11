@@ -69,6 +69,9 @@ can be queried with dbplyr instead of hand-written SQL (see
   row per cluster x day x stat (`mean`/`min`/`max`), joined to clusters on `DHSID`. Each is
   stored as one parquet file per DHS country code (e.g. `era5_t2m/T2M_AL.parquet`), which
   `connect_dhs_geolink_db()` unions into a single view per table.
+- `t2m_climatology`: one row per cluster x stat x decile (`DHSID`+`file_source`, `stat`,
+  `percentile` 10-90), the 1980-2010 reference thresholds used to define the "relative bin"
+  metric below.
 
 **How a cluster's exposure value is computed:** every DHS cluster is buffered (2 km for urban,
 10 km for rural, mirroring DHS's own displacement radius) and the raw raster/timeseries values that intersect the buffer are aggregated to a daily mean/min/max per cluster, weighted by area of overlap. That per-cluster-per-day aggregation is done in
@@ -182,6 +185,32 @@ The table below is generated directly from [br_mob_exposure_overview_table.md](b
 | T2M | 61 | 166,003 | 9,119,535 |
 | TP | 61 | 166,003 | 9,119,535 |
 <!-- br_mob_exposure_overview_table:end -->
+
+## Temperature bin counts (`br_dob_t2m_bins`, `br_mob_t2m_bins`)
+
+For T2M only, [scripts/03_extract_summarise/insert_br_dob_t2m_bins.R](scripts/03_extract_summarise/insert_br_dob_t2m_bins.R)
+and [insert_br_mob_t2m_bins.R](scripts/03_extract_summarise/insert_br_mob_t2m_bins.R) are
+companions to `insert_br_dob_exposure.R`/`insert_br_mob_exposure.R` above: instead of the mean of
+the daily stat per period, they count how many days in each weekly/monthly window fall into a
+temperature bin, per `stat` (mean/min/max). Two kinds of bin, distinguished by `bin_type`:
+
+- `absolute`: fixed 5°C-wide cutoffs (`<0`, `0-5`, `5-10`, ..., `35-40`, `>=40`).
+- `relative`: decile bins (`p0-10`, `p10-20`, ..., `p90-100`) defined by each cluster's own
+  1980-2010 climatology (`t2m_climatology`, see
+  [scripts/03_extract_summarise/README.md](scripts/03_extract_summarise/README.md)) — a day is
+  judged against the local normal for that cluster/stat, not a global cutoff. Rows are only
+  produced for `(birth, period, stat)` combos whose cluster has climatology coverage; missing
+  coverage means no `relative` rows for that combo, not zeros.
+
+Output is long format, one row per `(birth, period, stat, bin_type, bin)`, in
+`dhs_geolink_db/br_dob_t2m_bins/` (`week` 1-52, matching `br_dob_t2m`) and
+`dhs_geolink_db/br_mob_t2m_bins/` (`month` 1-12, matching `br_mob_t2m`), with an `n_days` count
+column. `n_days` is densified to 0 rather than omitted, so every `(birth, period, stat)` has a
+complete set of bins to pivot on. Absolute-bin counts for a `(birth, period, stat)` sum to that
+period's day count (always 7 for `br_dob_t2m_bins`; 28-31, whatever that calendar month's actual
+length is, for `br_mob_t2m_bins`); relative-bin counts sum to the same total when climatology is
+available. Same eligibility rule as the mean-based tables: births whose full pre-birth window
+doesn't fit inside `era5_t2m`'s date coverage are dropped entirely.
 
 ## DHS GPS survey inventory
 
