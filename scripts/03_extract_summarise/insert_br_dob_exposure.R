@@ -83,11 +83,17 @@ link_birth_exposure <- function(var) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
 
     # India's exposure tables run to ~1.4 billion rows (vs. tens of millions
-    # for every other country) - without a cap, DuckDB's default of "use all
-    # available RAM". A SIGKILL from
-    # the kernel bypasses tryCatch entirely, which is why a run can die on
-    # IA without ever logging an "ERROR processing" line. memory_limit plus a
-    # temp_directory lets DuckDB spill to disk instead.
+    # for every other country) - without a cap, DuckDB's default is "use all
+    # available RAM" and all available cores. A SIGKILL from the kernel
+    # bypasses tryCatch entirely, which is why a run can die on IA without
+    # ever logging an "ERROR processing" line - confirmed in practice: on a
+    # 125GB/28-core box, memory_limit=100GB with no thread cap still got
+    # OOM-killed on IA (the COPY itself finished; the post-COPY sanity checks
+    # below, which re-scan the raw source, pushed it over). Capping threads
+    # matters as much as memory_limit - each thread's local hash join/
+    # aggregate buffers aren't fully counted against memory_limit, so fewer
+    # threads means less overshoot (same fix as 02_insert_era5.R). temp_
+    # directory lets whatever doesn't fit in memory_limit spill to disk.
     spill_dir <- file.path(
       Sys.getenv("ERA5_SPILL_DIR"),
       "duckdb_spill",
@@ -95,7 +101,8 @@ link_birth_exposure <- function(var) {
       sprintf("%s_%s", var, cc)
     )
     dir.create(spill_dir, showWarnings = FALSE, recursive = TRUE)
-    DBI::dbExecute(con, "SET memory_limit='100GB'")
+    DBI::dbExecute(con, "SET memory_limit='64GB'")
+    DBI::dbExecute(con, "SET threads=8")
     DBI::dbExecute(con, sprintf("SET temp_directory='%s'", spill_dir))
 
     tryCatch(
@@ -139,7 +146,12 @@ link_birth_exposure <- function(var) {
                    eligible_births.caseid,
                    eligible_births.bord,
                    eligible_births.DHSID,
-                   ((eligible_births.birth_date - exposure.date - 1) / 7)::INTEGER + 1 AS week,
+                   -- // (floor division), not / - DuckDB's / on integers does
+                   -- float division and ::INTEGER rounds rather than
+                   -- truncates, which silently shifted week boundaries (week
+                   -- 1 got only 4 days, the 3 most distant days of the
+                   -- 364-day window were dropped) until this was caught.
+                   ((eligible_births.birth_date - exposure.date - 1) // 7) + 1 AS week,
                    exposure.stat,
                    exposure.value
                  FROM eligible_births

@@ -118,7 +118,8 @@ for (cc in sort(countries)) {
   )
   dir.create(spill_dir, showWarnings = FALSE, recursive = TRUE)
   DBI::dbExecute(con, "SET memory_limit='64GB'")
-  DBI::dbExecute(con, "SET threads=8")
+  DBI::dbExecute(con, "SET threads=4")
+  DBI::dbExecute(con, "SET preserve_insertion_order=false")
   DBI::dbExecute(con, sprintf("SET temp_directory='%s'", spill_dir))
 
   tryCatch(
