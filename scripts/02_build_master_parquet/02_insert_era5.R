@@ -3,9 +3,11 @@ source(here::here("R/setup.R"))
 source(here::here("R/ecmw_download.R"))
 load_env()
 
-# Builds the era5_t2m / era5_tp master parquet tables (one file per DHS
+# Builds the <prefix>_<variable> master parquet tables (one file per DHS
 # country code) from the per-grid-point timeseries downloaded and validated
-# by scripts/01_download/ECMWF.R.
+# by scripts/01_download/ECMWF.R. Shared across CDS timeseries datasets
+# (ERA5-Land: t2m/tp; UTCI: utci) — only the `dataset` switch below differs;
+# the DuckDB SQL builds its per-variable clauses from `variables` dynamically.
 #
 # Strategy (DuckDB in-memory, per country):
 #   1. Add a string join key (file_stem = lat_lon filename stem) to the
@@ -16,53 +18,129 @@ load_env()
 #      daily mean/min/max across the 24 hourly values.
 #   4. Pivot to long format and write one parquet per variable x country.
 #
-# Requires scripts/01_download/ECMWF.R to have already produced:
-#   - dhs_geolink_db/psu_era5_gridpoint_map.parquet (cluster -> gridpoint map)
-#   - DATA_IN_FOLDER/ERA5/parquet_points/*.parquet   (per-gridpoint timeseries)
-#   - logs/ecmwf_check/failed/*.log                  (gridpoints to exclude, if check was run)
+# Requires scripts/01_download/ECMWF.R (with the matching `dataset` switch)
+# to have already produced:
+#   - dhs_geolink_db/psu_<prefix>_gridpoint_map.parquet (cluster -> gridpoint map)
+#   - DATA_IN_FOLDER/<PREFIX>/parquet_points/*.parquet   (per-gridpoint timeseries)
+#   - logs/<prefix>_check/failed/*.log                   (gridpoints to exclude, if check was run)
 
 # --- Configuration -----------------------------------------------------------
+
+dataset <- "era5" # "era5" or "utci" — must match scripts/01_download/ECMWF.R
 
 date_start <- "1980-01-01"
 date_end <- "2025-12-31"
 
+# variables must be the exact value-column names written into the
+# per-gridpoint parquet by scripts/01_download/ECMWF.R (i.e. whatever the CDS
+# CSV headers use) — they drive the dynamic SQL below. They must not contain
+# underscores, since "<variable>_mean"/"_min"/"_max" is split back apart by
+# suffix downstream.
+# master_prefix namespaces the output subfolders in dhs_geolink_db/ and is
+# always "era5" — both datasets are ERA5(-derived) reanalysis products, so
+# the master DB keeps a single "era5_<variable>" namespace regardless of
+# which CDS dataset (file_prefix) actually produced the data.
+dataset_config <- list(
+  era5 = list(
+    variables = c("t2m", "tp"),
+    file_prefix = "era5",
+    master_prefix = "era5",
+    name_digits = 1
+  ),
+  utci = list(
+    variables = c("utci"),
+    file_prefix = "utci",
+    master_prefix = "era5",
+    name_digits = 2
+  )
+)[[dataset]]
+
+variables <- dataset_config$variables
+file_prefix <- dataset_config$file_prefix
+master_prefix <- dataset_config$master_prefix
+name_digits <- dataset_config$name_digits
+
+# Per-variable output subfolder name, e.g. "era5_t2m" / "era5_tp" / "era5_utci".
+variable_subfolder <- function(var) sprintf("%s_%s", master_prefix, var)
+
+# Per-variable SQL fragments for the DuckDB batch queries below, built once
+# since `variables` is fixed for the whole run. `variable`/`stat` are pulled
+# back apart from "<variable>_mean" etc. by regex (not split_part on "_")
+# so this still works if a future variable name itself contains an underscore.
+pts_view_cols_sql <- paste(
+  sprintf("%s::DOUBLE AS %s", variables, variables),
+  collapse = ",\n               "
+)
+weighted_sum_cols_sql <- paste(
+  sprintf("sum(p.%s * m.weight::DOUBLE) AS %s", variables, variables),
+  collapse = ",\n                   "
+)
+agg_cols_sql <- paste(
+  unlist(lapply(variables, function(v) {
+    sprintf(
+      "avg(%s) AS %s_mean, min(%s) AS %s_min, max(%s) AS %s_max",
+      v,
+      v,
+      v,
+      v,
+      v,
+      v
+    )
+  })),
+  collapse = ",\n                   "
+)
+unpivot_cols_sql <- paste(
+  unlist(lapply(
+    variables,
+    function(v) sprintf("%s_mean, %s_min, %s_max", v, v, v)
+  )),
+  collapse = ", "
+)
+
 out_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
-check_log_dir <- here::here("logs", "ecmwf_check")
+check_log_dir <- here::here("logs", sprintf("%s_check", file_prefix))
 
 parquet_points_dir <- file.path(
   Sys.getenv("DATA_IN_FOLDER"),
-  "ERA5",
+  toupper(file_prefix),
   "parquet_points"
 )
 
-dir.create(
-  file.path(out_base, "era5_t2m"),
-  showWarnings = FALSE,
-  recursive = TRUE
-)
-dir.create(
-  file.path(out_base, "era5_tp"),
-  showWarnings = FALSE,
-  recursive = TRUE
-)
+for (v in variables) {
+  dir.create(
+    file.path(out_base, variable_subfolder(v)),
+    showWarnings = FALSE,
+    recursive = TRUE
+  )
+}
 
 # --- Load cluster-to-gridpoint map and add a string join key -----------------
 
 cluster_grid_map <- read_parquet(
-  file.path(out_base, "psu_era5_gridpoint_map.parquet")
+  file.path(out_base, sprintf("psu_%s_gridpoint_map.parquet", file_prefix))
 )
 
 cluster_grid_map_db <- cluster_grid_map |>
   mutate(
-    file_stem = sub("\\.csv$", "", lat_lon_to_name(lat_snap, lon_snap)),
+    file_stem = sub(
+      "\\.csv$",
+      "",
+      lat_lon_to_name(
+        lat_snap,
+        lon_snap,
+        prefix = file_prefix,
+        digits = name_digits
+      )
+    ),
     country = substr(DHSID, 1, 2)
   )
 
 # --- Join grid point timeseries to clusters and aggregate to daily stats ------
 
-message(
-  "Joining ERA5 parquet points to clusters and computing daily stats..."
-)
+message(sprintf(
+  "Joining %s parquet points to clusters and computing daily stats...",
+  dataset
+))
 
 # Load bad stems identified by ECMWF.R's check step (if available) and exclude
 # them from all batch file lists so they never contaminate DuckDB schema inference.
@@ -71,9 +149,11 @@ bad_stems <- sub(
   "",
   list.files(file.path(check_log_dir, "failed"))
 )
-if (
-  !file.exists(file.path(out_base, "psu_era5_gridpoint_map_clean.parquet"))
-) {
+clean_map_path <- file.path(
+  out_base,
+  sprintf("psu_%s_gridpoint_map_clean.parquet", file_prefix)
+)
+if (!file.exists(clean_map_path)) {
   cluster_grid_map_db_clean <- cluster_grid_map_db |>
     group_by(file_source, DHSID) |>
     mutate(n_grid = n()) |>
@@ -83,30 +163,24 @@ if (
       weight = weight / sum(weight)
     ) |>
     ungroup()
-  write_parquet(
-    cluster_grid_map_db_clean,
-    file.path(out_base, "psu_era5_gridpoint_map_clean.parquet")
-  )
+  write_parquet(cluster_grid_map_db_clean, clean_map_path)
 } else {
-  cluster_grid_map_db_clean <- read_parquet(file.path(
-    out_base,
-    "psu_era5_gridpoint_map_clean.parquet"
-  ))
+  cluster_grid_map_db_clean <- read_parquet(clean_map_path)
 }
 
 countries <- sort(unique(cluster_grid_map_db_clean$country))
 
-# A country is considered fully processed only if both its T2M and TP
-# output files exist and contain every expected date — a file can exist
-# but be empty (0 bytes) or truncated (e.g. an interrupted run), so
-# presence alone isn't enough. Unique date count is a cheap columnar scan.
+# A country is considered fully processed only if all its variable output
+# files exist and contain every expected date — a file can exist but be
+# empty (0 bytes) or truncated (e.g. an interrupted run), so presence alone
+# isn't enough. Unique date count is a cheap columnar scan.
 expected_dates <- as.integer(as.Date(date_end) - as.Date(date_start)) + 1L
 
 country_is_complete <- function(ctry, con) {
   check_one <- function(var) {
     path <- file.path(
       out_base,
-      paste0("era5_", tolower(var)),
+      variable_subfolder(tolower(var)),
       sprintf("%s_%s.parquet", toupper(var), ctry)
     )
     if (!file.exists(path) || file.info(path)$size == 0) {
@@ -124,7 +198,7 @@ country_is_complete <- function(ctry, con) {
     )
     isTRUE(n_dates >= expected_dates)
   }
-  check_one("t2m") && check_one("tp")
+  all(vapply(variables, check_one, logical(1)))
 }
 
 message("Checking which countries still need processing...")
@@ -145,7 +219,7 @@ message(sprintf(
 ))
 message(sprintf("Processing %d countries...", length(countries)))
 
-join_log_dir <- here::here("logs", "ecmwf_join")
+join_log_dir <- here::here("logs", sprintf("%s_join", file_prefix))
 dir.create(
   file.path(join_log_dir, "processed"),
   showWarnings = FALSE,
@@ -181,11 +255,16 @@ message(sprintf(
 
 # DuckDB spills to disk when memory_limit is exceeded. For countries with
 # tens of thousands of clusters (e.g. India, ~57k) this can need tens of GB
-# of scratch space. Point ERA5_SPILL_DIR at a volume with plenty of headroom
-# in your .env if the default (under DATA_IN_FOLDER) fills up.
+# of scratch space. Point <PREFIX>_SPILL_DIR (e.g. ERA5_SPILL_DIR,
+# UTCI_SPILL_DIR) at a volume with plenty of headroom in your .env if the
+# default (under DATA_IN_FOLDER) fills up.
 spill_root <- Sys.getenv(
-  "ERA5_SPILL_DIR",
-  unset = file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "duckdb_spill")
+  sprintf("%s_SPILL_DIR", toupper(file_prefix)),
+  unset = file.path(
+    Sys.getenv("DATA_IN_FOLDER"),
+    toupper(file_prefix),
+    "duckdb_spill"
+  )
 )
 
 future_lapply(countries, function(ctry) {
@@ -261,7 +340,7 @@ future_lapply(countries, function(ctry) {
       # Temp dir for per-batch parquet fragments; merged into final output at end
       ctry_tmp_dir <- file.path(
         Sys.getenv("DATA_IN_FOLDER"),
-        "ERA5",
+        toupper(file_prefix),
         "join_tmp",
         ctry
       )
@@ -316,9 +395,9 @@ future_lapply(countries, function(ctry) {
                replace(regexp_extract(filename, '[^/]+$'), '.parquet', '') AS file_stem,
                left(valid_time, 10) AS date,
                valid_time           AS ts,
-               t2m::DOUBLE AS t2m,
-               tp::DOUBLE  AS tp
+               %s
              FROM read_parquet([%s], filename = true)",
+            pts_view_cols_sql,
             files_sql
           )
         )
@@ -341,26 +420,27 @@ future_lapply(countries, function(ctry) {
           sprintf(
             "COPY (
                SELECT country, DHSID, file_source, date,
-                 split_part(measure, '_', 1) AS variable,
-                 split_part(measure, '_', 2) AS stat,
+                 regexp_replace(measure, '_(mean|min|max)$', '') AS variable,
+                 regexp_extract(measure, '_(mean|min|max)$', 1) AS stat,
                  value
                FROM (
                  SELECT country, DHSID, file_source, date,
-                   avg(t2m) AS t2m_mean, min(t2m) AS t2m_min, max(t2m) AS t2m_max,
-                   avg(tp)  AS tp_mean,  min(tp)  AS tp_min,  max(tp)  AS tp_max
+                   %s
                  FROM (
                    SELECT m.country, m.DHSID, m.file_source, p.date,
-                     sum(p.t2m * m.weight::DOUBLE) AS t2m,
-                     sum(p.tp  * m.weight::DOUBLE) AS tp
+                     %s
                    FROM pts p
                    INNER JOIN batch_map m USING (file_stem)
                    GROUP BY m.country, m.DHSID, m.file_source, p.date, p.ts
                  )
                  GROUP BY country, DHSID, file_source, date
                )
-               UNPIVOT (value FOR measure IN (t2m_mean, t2m_min, t2m_max, tp_mean, tp_min, tp_max))
+               UNPIVOT (value FOR measure IN (%s))
                ORDER BY DHSID, date
              ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
+            agg_cols_sql,
+            weighted_sum_cols_sql,
+            unpivot_cols_sql,
             batch_out
           )
         )
@@ -382,15 +462,17 @@ future_lapply(countries, function(ctry) {
         return(invisible(NULL))
       }
 
-      # t2m and tp are written together in a single partitioned COPY so
+      # All variables are written together in a single partitioned COPY so
       # their fate is atomic: an error partway through (or a kill) leaves
-      # both partitions equally corrupted/unreadable, which
-      # variable_is_complete() already detects as "not done" on retry.
-      # With two separate sequential COPY statements, t2m could finish and
-      # close out cleanly while tp — always second — inherited all the
-      # risk of anything going wrong afterward, so tp systematically
-      # lagged/failed more often even though nothing about tp itself was
-      # slower or more error-prone.
+      # every partition equally corrupted/unreadable, which
+      # country_is_complete() already detects as "not done" on retry.
+      # With separate sequential COPY statements per variable, the first
+      # variable could finish and close out cleanly while later ones
+      # inherited all the risk of anything going wrong afterward, so they
+      # would systematically lag/fail more often even though nothing about
+      # them individually was slower or more error-prone. (Originally
+      # observed with ERA5's t2m/tp pair; the same reasoning applies to any
+      # variable list.)
       partitioned_dir <- file.path(ctry_tmp_dir, "final_partitioned")
       unlink(partitioned_dir, recursive = TRUE)
 
@@ -417,10 +499,10 @@ future_lapply(countries, function(ctry) {
         )
       )
 
-      for (var in c("t2m", "tp")) {
+      for (var in variables) {
         out_path <- file.path(
           out_base,
-          paste0("era5_", var),
+          variable_subfolder(var),
           sprintf("%s_%s.parquet", toupper(var), ctry)
         )
         part_files <- list.files(
@@ -445,8 +527,8 @@ future_lapply(countries, function(ctry) {
 
       unlink(ctry_tmp_dir, recursive = TRUE)
       message(sprintf(
-        "    Written T2M_%s.parquet and TP_%s.parquet",
-        ctry,
+        "    Written %s for %s",
+        paste(sprintf("%s_%s.parquet", toupper(variables), ctry), collapse = ", "),
         ctry
       ))
     },

@@ -1,9 +1,11 @@
-#' Build a cluster-to-ERA5-grid-point mapping
+#' Build a cluster-to-grid-point mapping for a CDS timeseries dataset
 #'
 #' @param clusters Data frame with columns DHSID, file_source, LATNUM, LONGNUM,
 #'   and buffer_m (buffer radius in metres, e.g. 2000 for urban, 10000 for rural).
+#' @param grid_resolution Grid spacing in degrees (0.1 for ERA5-Land, 0.25 for
+#'   the UTCI timeseries dataset).
 #' @return Tibble with columns file_source, DHSID, pt_id, lat_snap, lon_snap, weight.
-build_cluster_grid_map <- function(clusters) {
+build_cluster_grid_map <- function(clusters, grid_resolution = 0.1) {
   # Build all buffer polygons at once (vectorised st_buffer, no per-cluster loop)
   buffer_polys <- st_as_sf(
     clusters,
@@ -14,29 +16,39 @@ build_cluster_grid_map <- function(clusters) {
     st_buffer(clusters$buffer_m) |>
     st_transform(4326)
 
-  # ERA5-Land raster template aligned to the 0.1-degree grid.
-  # Cell boundaries are offset by 0.05° so cell *centres* land on ERA5 grid points.
-  lon_min <- floor(min(clusters$LONGNUM) / 0.1) * 0.1 - 0.2
-  lon_max <- ceiling(max(clusters$LONGNUM) / 0.1) * 0.1 + 0.2
-  lat_min <- floor(min(clusters$LATNUM) / 0.1) * 0.1 - 0.2
-  lat_max <- ceiling(max(clusters$LATNUM) / 0.1) * 0.1 + 0.2
+  # Raster template aligned to the target grid. Cell boundaries are offset by
+  # half a cell so cell *centres* land on the dataset's native grid points.
+  margin <- 2 * grid_resolution
+  half <- grid_resolution / 2
+  lon_min <- floor(min(clusters$LONGNUM) / grid_resolution) *
+    grid_resolution -
+    margin
+  lon_max <- ceiling(max(clusters$LONGNUM) / grid_resolution) *
+    grid_resolution +
+    margin
+  lat_min <- floor(min(clusters$LATNUM) / grid_resolution) *
+    grid_resolution -
+    margin
+  lat_max <- ceiling(max(clusters$LATNUM) / grid_resolution) *
+    grid_resolution +
+    margin
 
-  era5_template <- rast(
-    xmin = lon_min - 0.05,
-    xmax = lon_max + 0.05,
-    ymin = lat_min - 0.05,
-    ymax = lat_max + 0.05,
-    resolution = 0.1,
+  grid_template <- rast(
+    xmin = lon_min - half,
+    xmax = lon_max + half,
+    ymin = lat_min - half,
+    ymax = lat_max + half,
+    resolution = grid_resolution,
     crs = "EPSG:4326"
   )
-  values(era5_template) <- 1
+  values(grid_template) <- 1
 
   # exact_extract processes all clusters at once in C++ — no per-cluster R loop.
   # coverage_fraction is intersection_area(buffer, cell) / cell_area; normalising
   # per cluster gives weights equivalent to the original area-weighted approach
   # (cells within a 10 km buffer span <0.2° lat, so area variation is <0.3%).
   extracted <- exact_extract(
-    era5_template,
+    grid_template,
     buffer_polys,
     include_xy = TRUE,
     progress = TRUE,
@@ -46,8 +58,8 @@ build_cluster_grid_map <- function(clusters) {
   cluster_grid_map <- bind_rows(extracted) |>
     filter(coverage_fraction > 0) |>
     mutate(
-      lat_snap = round(y / 0.1) * 0.1,
-      lon_snap = round(x / 0.1) * 0.1,
+      lat_snap = round(y / grid_resolution) * grid_resolution,
+      lon_snap = round(x / grid_resolution) * grid_resolution,
     ) |>
     group_by(file_source, DHSID) |>
     mutate(
@@ -58,42 +70,55 @@ build_cluster_grid_map <- function(clusters) {
     select(file_source, DHSID, pt_id, lat_snap, lon_snap, weight)
 
   message(sprintf(
-    "%d clusters -> %d ERA5-Land grid points (avg %.1f points/cluster).",
+    "%d clusters -> %d grid points at %.2f° resolution (avg %.1f points/cluster).",
     nrow(clusters),
     nrow(cluster_grid_map),
+    grid_resolution,
     nrow(cluster_grid_map) / nrow(clusters)
   ))
 
   cluster_grid_map
 }
 
-#' Encode lat/lon as an ERA5 filename, replacing "-" with "m" for negatives
-#' (e.g. lat=-5.0, lon=12.3 -> "era5_m5.0_12.3.csv")
-lat_lon_to_name <- function(lat, lon) {
-  fmt <- function(x) gsub("-", "m", sprintf("%.1f", x))
-  paste0("era5_", fmt(lat), "_", fmt(lon), ".csv")
+#' Encode lat/lon as a CDS timeseries filename, replacing "-" with "m" for
+#' negatives (e.g. lat=-5.0, lon=12.3, prefix="era5" -> "era5_m5.0_12.3.csv")
+#'
+#' @param digits Decimal places to format lat/lon to. Use enough to keep grid
+#'   points distinct: 1 is fine for a 0.1° grid, use 2 for a 0.25° grid.
+lat_lon_to_name <- function(lat, lon, prefix = "era5", digits = 1) {
+  fmt <- function(x) gsub("-", "m", sprintf(paste0("%.", digits, "f"), x))
+  paste0(prefix, "_", fmt(lat), "_", fmt(lon), ".csv")
 }
 
-#' Extract one ERA5 zip, merge the two variable CSVs, and write a long-format parquet.
-#' Writes a per-file log to log_dir/processed/ or log_dir/failed/.
+#' Extract one downloaded CDS timeseries file and write a long-format parquet.
 #'
-#' @param zip_path      Path to an `era5_*.zip` file.
-#' @param extract_dir   Directory to unzip CSVs into.
+#' CDS bundles results into a zip only when a request produces more than one
+#' output file (e.g. ERA5-Land's two variables -> one CSV each). A
+#' single-variable request (e.g. UTCI) gets its CSV back directly, with no
+#' zip wrapper. `raw_ext` selects which case this file is: "zip" unzips and
+#' merges the per-variable CSVs on (valid_time, latitude, longitude); "csv"
+#' reads the file as-is. Writes a per-file log to log_dir/processed/ or
+#' log_dir/failed/.
+#'
+#' @param raw_path      Path to a downloaded `<prefix>_*.<raw_ext>` file.
+#' @param raw_ext       "zip" or "csv" — the format CDS actually returned.
+#' @param extract_dir   Directory to unzip CSVs into (only used when raw_ext == "zip").
 #' @param parquet_points_dir     Directory to write the output parquet into.
 #' @param log_dir       Base log directory; sub-folders processed/ and failed/ are created as needed.
 #' @param overwrite     If FALSE (default), skip if the parquet already exists.
-#' @param expected_rows Expected number of rows after merging; mismatch is logged as failed.
-process_era5_zip <- function(
-  zip_path,
+#' @param expected_rows Expected number of rows; mismatch is logged as failed.
+process_gridpoint_file <- function(
+  raw_path,
+  raw_ext = "zip",
   extract_dir,
   parquet_points_dir,
   log_dir,
   overwrite = FALSE,
   expected_rows = NULL
 ) {
-  stem <- sub("\\.zip$", "", basename(zip_path))
+  stem <- sub(paste0("\\.", raw_ext, "$"), "", basename(raw_path))
   out_path <- file.path(parquet_points_dir, paste0(stem, ".parquet"))
-  zip_name <- basename(zip_path)
+  raw_name <- basename(raw_path)
   extract_dir <- file.path(extract_dir, stem)
 
   lines <- character(0)
@@ -101,7 +126,7 @@ process_era5_zip <- function(
   status <- "failed"
 
   step <- function(...) {
-    lines <<- c(lines, sprintf("[%s] %s", zip_name, sprintf(...)))
+    lines <<- c(lines, sprintf("[%s] %s", raw_name, sprintf(...)))
   }
 
   write_log <- function() {
@@ -112,8 +137,8 @@ process_era5_zip <- function(
     dir.create(sub_dir, showWarnings = FALSE, recursive = TRUE)
     log_path <- file.path(sub_dir, paste0(stem, ".log"))
     header <- paste0(
-      "zip: ",
-      zip_name,
+      "raw: ",
+      raw_name,
       "\n",
       "expected_rows: ",
       if (is.null(expected_rows)) "NA" else expected_rows,
@@ -141,18 +166,23 @@ process_era5_zip <- function(
         return(invisible(NULL))
       }
 
-      unzip(zip_path, exdir = extract_dir, overwrite = FALSE)
-      step("extracted CSVs")
+      if (raw_ext == "zip") {
+        unzip(raw_path, exdir = extract_dir, overwrite = FALSE)
+        step("extracted CSVs")
 
-      csv_files <- unzip(zip_path, list = TRUE)$Name
-      csv_paths <- file.path(extract_dir, csv_files)
-      dfs <- lapply(csv_paths, read.csv)
-      merged <- Reduce(
-        function(a, b) {
-          merge(a, b, by = c("valid_time", "latitude", "longitude"))
-        },
-        dfs
-      )
+        csv_files <- unzip(raw_path, list = TRUE)$Name
+        csv_paths <- file.path(extract_dir, csv_files)
+        dfs <- lapply(csv_paths, read.csv)
+        merged <- Reduce(
+          function(a, b) {
+            merge(a, b, by = c("valid_time", "latitude", "longitude"))
+          },
+          dfs
+        )
+      } else {
+        merged <- read.csv(raw_path)
+        step("read CSV directly (not zipped)")
+      }
       n_rows <- nrow(merged)
 
       if (!is.null(expected_rows) && n_rows != expected_rows) {
@@ -179,9 +209,11 @@ process_era5_zip <- function(
       )
       step("parquet written: %s", basename(out_path))
 
-      unlink(extract_dir, recursive = TRUE)
-      file.remove(zip_path)
-      step("deleted zip and extracted csvs")
+      if (raw_ext == "zip") {
+        unlink(extract_dir, recursive = TRUE)
+      }
+      file.remove(raw_path)
+      step("deleted raw file%s", if (raw_ext == "zip") " and extracted csvs" else "")
 
       status <- "processed"
       step("processed — %d rows written", n_rows)
@@ -206,14 +238,26 @@ process_era5_zip <- function(
 #'
 #' @param request_list List of ecmwfr request objects, each with a `target`
 #'   field (the intended .csv filename).
-#' @param output_dir Directory containing downloaded `era5_*.zip` files.
+#' @param output_dir Directory containing downloaded `<prefix>_*.<raw_ext>` files.
+#' @param prefix Filename prefix used for the downloaded files (e.g. "era5", "utci").
+#' @param raw_ext Actual extension CDS returns for this dataset: "zip" when a
+#'   request bundles multiple output files (e.g. ERA5-Land's two variables),
+#'   or "csv" when CDS returns the single result file directly (e.g. UTCI).
 #' @return Subset of `request_list` whose target is not yet on disk.
-filter_remaining_requests <- function(request_list, output_dir) {
+filter_remaining_requests <- function(
+  request_list,
+  output_dir,
+  prefix = "era5",
+  raw_ext = "zip"
+) {
   if (length(request_list) == 0) {
     return(request_list)
   }
-  existing <- list.files(output_dir, pattern = "^era5_.*\\.zip$")
-  existing_csv <- sub("\\.zip$", ".csv", existing)
+  existing <- list.files(
+    output_dir,
+    pattern = paste0("^", prefix, "_.*\\.", raw_ext, "$")
+  )
+  existing_csv <- sub(paste0("\\.", raw_ext, "$"), ".csv", existing)
   targets <- vapply(request_list, function(r) r$target, character(1))
   request_list[!(targets %in% existing_csv)]
 }

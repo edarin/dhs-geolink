@@ -4,36 +4,49 @@ source("R/ecmw_download.R")
 load_env()
 
 create_map_cluster_grid <- F
-download <- F
-extract <- F
-check <- F
+download <- T
+extract <- T
+check <- T
 
+# Which CDS timeseries dataset to pull: "era5" (2m temperature + total
+# precipitation, 0.1° grid) or "utci" (universal thermal climate index,
+# 0.25° grid). Both datasets are queried via the same CDS Toolbox "timeseries"
+# backend (point query -> nearest native grid point), so this script is
+# shared; only the config block below differs by dataset. Run the whole
+# script once per dataset by flipping this switch.
+#
 # ERA5-Land timeseries: 2m temperature and total precipitation at DHS cluster
 # locations. The CDS timeseries API returns the nearest 0.1-degree grid point
 # for each coordinate — one request per unique grid point (single location only).
 #
+# UTCI timeseries: universal thermal climate index, derived from ERA5 on a
+# 0.25-degree grid, at DHS cluster locations. Same request shape as ERA5-Land
+# timeseries, just a different dataset_short_name/variable/grid resolution.
+#
 # Buffer logic (mirrors buffer_psu from R/daily_master_template.R):
-#   Urban clusters -> 2 km buffer  -> typically 1 ERA5-Land grid point
-#   Rural clusters -> 10 km buffer -> typically 1-5 ERA5-Land grid points
+#   Urban clusters -> 2 km buffer  -> typically 1 grid point
+#   Rural clusters -> 10 km buffer -> typically 1-5 grid points
 # All grid points within the buffer are requested; their time series are averaged
 # in the extraction step.
 #
 # Strategy:
 #   1. Load cluster coordinates + urban/rural classification from parquet
-#   2. For each cluster, find all 0.1-degree ERA5-Land grid points within its buffer
+#   2. For each cluster, find all native-grid points within its buffer
 #      using an area-intersection check over a local 5x5 candidate grid
 #   3. Deduplicate grid points across all clusters
-#   4. One CDS request per unique grid point (full 1985-2024 daily range)
+#   4. One CDS request per unique grid point (full date_start-date_end range)
 #   5. Submit as a batch of up to 20 concurrent jobs via wf_request_batch()
 #
-# Output: ERA5/timeseries/era5_{lat}_{lon}.csv  (one file per unique grid point)
-# Join back to clusters via cluster_era5_gridpoint_map.parquet (many-to-many)
+# Output: <output_dir>/<prefix>_{lat}_{lon}.csv  (one file per unique grid point)
+# Join back to clusters via psu_<prefix>_gridpoint_map.parquet (many-to-many)
 #
 # This script only downloads, extracts and validates the per-gridpoint
-# timeseries. Joining them to DHS clusters into the era5_t2m/era5_tp master
-# parquet tables is scripts/02_build_master_parquet/02_insert_era5.R.
+# timeseries. Joining them to DHS clusters into master parquet tables is
+# scripts/02_build_master_parquet/02_insert_era5.R (and its UTCI analog).
 
 # --- Configuration -----------------------------------------------------------
+
+dataset <- "utci" # "era5" or "utci"
 
 date_start <- "1980-01-01"
 date_end <- "2025-12-31"
@@ -45,9 +58,44 @@ expected_rows <- as.integer(difftime(
 )) +
   1L
 
-variables <- c("2m_temperature", "total_precipitation")
+# Per-dataset config: CDS dataset name, variables, native grid resolution,
+# output filename prefix/precision, and loose sanity-check ranges (Kelvin for
+# temperature-like variables) used in the `check` step below. A variable with
+# no entry in valid_ranges is still checked for all-NA but not range-checked.
+dataset_config <- list(
+  era5 = list(
+    dataset_short_name = "reanalysis-era5-land-timeseries",
+    variables = c("2m_temperature", "total_precipitation"),
+    grid_resolution = 0.1,
+    file_prefix = "era5",
+    name_digits = 1,
+    valid_ranges = list(t2m = c(100, 400), tp = c(-1, 1)),
+    # CDS bundles results into a zip when a request produces more than one
+    # output file (one CSV per variable here). UTCI requests a single
+    # variable, so CDS returns the CSV directly — no zip wrapper.
+    raw_ext = "zip"
+  ),
+  utci = list(
+    dataset_short_name = "derived-utci-historical-timeseries",
+    variables = c("universal_thermal_climate_index"),
+    grid_resolution = 0.25,
+    file_prefix = "utci",
+    name_digits = 2,
+    valid_ranges = list(utci = c(150, 400)),
+    raw_ext = "csv"
+  )
+)[[dataset]]
 
-output_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5")
+dataset_short_name <- dataset_config$dataset_short_name
+variables <- dataset_config$variables
+grid_resolution <- dataset_config$grid_resolution
+file_prefix <- dataset_config$file_prefix
+name_digits <- dataset_config$name_digits
+valid_ranges <- dataset_config$valid_ranges
+raw_ext <- dataset_config$raw_ext
+
+output_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), toupper(file_prefix))
+output_dir <- file.path("../dhs-geolink_data/in", toupper(file_prefix))
 dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
 
 # CDS credentials — store UIDs and API tokens in your .env as
@@ -80,33 +128,25 @@ clusters <- read_parquet(
 
 #--- Build cluster-to-gridpoint mapping ------------------------------------------------
 
+grid_map_path <- file.path(
+  Sys.getenv("DATA_OUT_FOLDER"),
+  "dhs_geolink_db",
+  sprintf("psu_%s_gridpoint_map.parquet", file_prefix)
+)
+
 if (create_map_cluster_grid) {
   message("Building cluster-to-gridpoint mapping...")
-  cluster_grid_map <- build_cluster_grid_map(clusters)
-  write_parquet(
-    cluster_grid_map,
-    file.path(
-      Sys.getenv("DATA_OUT_FOLDER"),
-      "dhs_geolink_db",
-      "psu_era5_gridpoint_map.parquet"
-    )
+  cluster_grid_map <- build_cluster_grid_map(
+    clusters,
+    grid_resolution = grid_resolution
   )
+  write_parquet(cluster_grid_map, grid_map_path)
 } else {
   message("Loading existing cluster-to-gridpoint mapping from parquet...")
-  cluster_grid_map <- read_parquet(
-    file.path(
-      Sys.getenv("DATA_OUT_FOLDER"),
-      "dhs_geolink_db",
-      "psu_era5_gridpoint_map.parquet"
-    )
-  )
+  cluster_grid_map <- read_parquet(grid_map_path)
 }
 
-parquet_points_dir <- file.path(
-  Sys.getenv("DATA_IN_FOLDER"),
-  "ERA5",
-  "parquet_points"
-)
+parquet_points_dir <- file.path(output_dir, "parquet_points")
 # --- Build batch request list ------------------------------------------------
 
 cluster_grid_map_dedup <- cluster_grid_map |>
@@ -134,10 +174,20 @@ message(sprintf(
 # --- Download ----------------------------------------------------------------
 
 build_pending_requests <- function() {
-  existing <- list.files(output_dir, pattern = "^era5_.*\\.zip$")
-  existing <- sub("\\.zip$", ".csv", existing)
+  existing <- list.files(
+    output_dir,
+    pattern = paste0("^", file_prefix, "_.*\\.", raw_ext, "$")
+  )
+  existing <- sub(paste0("\\.", raw_ext, "$"), ".csv", existing)
   pending <- cluster_grid_map_dedup |>
-    mutate(target_file = lat_lon_to_name(lat_snap, lon_snap)) |>
+    mutate(
+      target_file = lat_lon_to_name(
+        lat_snap,
+        lon_snap,
+        prefix = file_prefix,
+        digits = name_digits
+      )
+    ) |>
     filter(!(target_file %in% existing))
   message(sprintf(
     "%d requests to submit (%d already on disk).",
@@ -146,7 +196,7 @@ build_pending_requests <- function() {
   ))
   df <- Map(
     function(lat, lon, target_file) {
-      era5_request(
+      cds_request(
         location = list(latitude = lat, longitude = lon),
         target = target_file
       )
@@ -159,16 +209,25 @@ build_pending_requests <- function() {
 }
 
 if (download) {
+  # The UTCI timeseries endpoint expects `date` as a single-element array
+  # (confirmed from its CDS API code sample); the ERA5-Land timeseries
+  # endpoint expects it as a plain string. Both accept the same shape for
+  # everything else (location/variable/data_format/target).
+  date_field <- sprintf("%s/%s", date_start, date_end)
+  if (dataset == "utci") {
+    date_field <- list(date_field)
+  }
+
   base_request <- list(
-    dataset_short_name = "reanalysis-era5-land-timeseries",
+    dataset_short_name = dataset_short_name,
     variable = variables,
     location = list(latitude = 0, longitude = 0), # dynamic
-    date = sprintf("%s/%s", date_start, date_end),
+    date = date_field,
     data_format = "csv",
     target = "placeholder.csv"
   )
 
-  era5_request <- wf_archetype(
+  cds_request <- wf_archetype(
     base_request,
     dynamic_fields = c("location", "target")
   )
@@ -180,7 +239,7 @@ if (download) {
   } else {
     chunk_size <- 200
     chunks <- split(pending, ceiling(seq_along(pending) / chunk_size + 1))
-    log_dir <- here::here("logs", "ecmwf_download")
+    log_dir <- here::here("logs", sprintf("%s_download", file_prefix))
     dir.create(log_dir, showWarnings = FALSE, recursive = TRUE)
     future_lapply(seq_along(chunks), function(i) {
       key_idx <- (i - 1) %% n_keys + 1
@@ -201,7 +260,12 @@ if (download) {
         # Re-check disk before every attempt: a prior attempt may have failed
         # only partway through the chunk, so don't re-request grid points
         # that already downloaded successfully.
-        remaining <- filter_remaining_requests(chunks[[i]], output_dir)
+        remaining <- filter_remaining_requests(
+          chunks[[i]],
+          output_dir,
+          prefix = file_prefix,
+          raw_ext = raw_ext
+        )
         if (length(remaining) == 0) {
           wlog(
             "Chunk %d: all %d requests already on disk, done after attempt %d.",
@@ -271,22 +335,23 @@ if (download) {
 
 # -- Extract zip files and write long-format parquet to /daily/ ---------------
 
-extract_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "ERA5", "extracted")
+extract_dir <- file.path(output_dir, "extracted")
 
 
 if (extract) {
-  era5_zip_files <- list.files(
+  raw_files <- list.files(
     output_dir,
-    pattern = "^era5_.*\\.zip$",
+    pattern = paste0("^", file_prefix, "_.*\\.", raw_ext, "$"),
     full.names = TRUE
   )
-  extract_log_dir <- here::here("logs", "ecmwf_extract")
-  message(sprintf("Extracting %d zip files...", length(era5_zip_files)))
+  extract_log_dir <- here::here("logs", sprintf("%s_extract", file_prefix))
+  message(sprintf("Extracting %d %s files...", length(raw_files), raw_ext))
   plan(multisession, workers = 5)
 
-  future_lapply(era5_zip_files, function(zip_path) {
-    process_era5_zip(
-      zip_path = zip_path,
+  future_lapply(raw_files, function(raw_path) {
+    process_gridpoint_file(
+      raw_path = raw_path,
+      raw_ext = raw_ext,
       extract_dir = extract_dir,
       parquet_points_dir = parquet_points_dir,
       log_dir = extract_log_dir,
@@ -306,7 +371,16 @@ if (extract) {
 
 cluster_grid_map_db <- cluster_grid_map |>
   mutate(
-    file_stem = sub("\\.csv$", "", lat_lon_to_name(lat_snap, lon_snap)),
+    file_stem = sub(
+      "\\.csv$",
+      "",
+      lat_lon_to_name(
+        lat_snap,
+        lon_snap,
+        prefix = file_prefix,
+        digits = name_digits
+      )
+    ),
     country = substr(DHSID, 1, 2)
   )
 
@@ -314,7 +388,7 @@ cluster_grid_map_db <- cluster_grid_map |>
 
 if (check) {
   message("Checking parquet point files...")
-  check_log_dir <- here::here("logs", "ecmwf_check")
+  check_log_dir <- here::here("logs", sprintf("%s_check", file_prefix))
   dir.create(
     file.path(check_log_dir, "processed"),
     showWarnings = FALSE,
@@ -332,13 +406,9 @@ if (check) {
     length(unique_stems)
   ))
 
-  # t2m: 2m air temperature in Kelvin — valid range 150–340 K
-  # tp:  total precipitation in metres per hour — valid range 0–0.08 m/hr (~80 mm/hr)
-  T2M_MIN <- 100
-  T2M_MAX <- 400
-  TP_MIN <- -1
-  TP_MAX <- 1
-
+  # valid_ranges (set in the dataset_config block above) gives loose sanity
+  # bounds per value column, e.g. t2m: 100-400 K, tp: -1 to 1 m/hr. A column
+  # with no entry is still checked for all-NA but not range-checked.
   plan(multisession, workers = 4)
 
   future_lapply(unique_stems, function(stem) {
@@ -359,41 +429,27 @@ if (check) {
 
     tryCatch(
       {
-        # Sample 500 rows spread across the file to check value ranges
-        d <- arrow::read_parquet(path) |>
-          dplyr::summarise(
-            t2m_min = min(t2m, na.rm = TRUE),
-            t2m_max = max(t2m, na.rm = TRUE),
-            tp_min = min(tp, na.rm = TRUE),
-            tp_max = max(tp, na.rm = TRUE),
-            n_na_t2m = sum(is.na(t2m)),
-            n_na_tp = sum(is.na(tp)),
-            n = dplyr::n()
-          )
+        d <- arrow::read_parquet(path)
+        value_cols <- setdiff(names(d), "valid_time")
 
         issues <- c()
-        if (d$n_na_t2m == d$n) {
-          issues <- c(issues, "t2m: all NA")
-        }
-        if (d$n_na_tp == d$n) {
-          issues <- c(issues, "tp: all NA")
-        }
-        if (
-          !is.infinite(d$t2m_min) &&
-            (d$t2m_min < T2M_MIN || d$t2m_max > T2M_MAX)
-        ) {
-          issues <- c(
-            issues,
-            sprintf("t2m out of range [%.1f, %.1f]", d$t2m_min, d$t2m_max)
-          )
-        }
-        if (
-          !is.infinite(d$tp_min) && (d$tp_min < TP_MIN || d$tp_max > TP_MAX)
-        ) {
-          issues <- c(
-            issues,
-            sprintf("tp out of range [%.5f, %.5f]", d$tp_min, d$tp_max)
-          )
+        for (col in value_cols) {
+          vals <- d[[col]]
+          n <- length(vals)
+          n_na <- sum(is.na(vals))
+          if (n_na == n) {
+            issues <- c(issues, sprintf("%s: all NA", col))
+            next
+          }
+          vmin <- min(vals, na.rm = TRUE)
+          vmax <- max(vals, na.rm = TRUE)
+          bounds <- valid_ranges[[col]]
+          if (!is.null(bounds) && (vmin < bounds[1] || vmax > bounds[2])) {
+            issues <- c(
+              issues,
+              sprintf("%s out of range [%.5f, %.5f]", col, vmin, vmax)
+            )
+          }
         }
 
         if (length(issues) > 0) {
@@ -427,7 +483,7 @@ if (check) {
     n_fail,
     length(unique_stems)
   ))
-  writeLines(bad_stems, here::here("logs", "ecmwf_check", "bad_stems.txt"))
+  writeLines(bad_stems, file.path(check_log_dir, "bad_stems.txt"))
   cluster_grid_map_db_failed <- cluster_grid_map_db |>
     filter(file_stem %in% bad_stems)
   # tmap_mode('view')
@@ -442,8 +498,8 @@ if (check) {
   message("Skipping check. Set check=TRUE to enable.")
 }
 
-message(
-  "Download/extract/check done. Run scripts/02_build_master_parquet/02_insert_era5.R ",
-  "to join these grid points into the era5_t2m/era5_tp master parquet tables."
-)
+message(sprintf(
+  "Download/extract/check done for dataset '%s'. Join these grid points into the master parquet tables via scripts/02_build_master_parquet/02_insert_era5.R (or its analog).",
+  dataset
+))
 message(sprintf("END %s", Sys.time()))
