@@ -84,6 +84,22 @@ rel_bin_case <- "
     ELSE 'p90-100'
   END"
 
+# A DHS BR file's birth_month_date column covers a mother's full retrospective
+# birth history (often 40+ years back from interview), spread fairly evenly
+# across that span for every country, not just big ones. So even with the
+# exposure join fixed to pure equality (see births_days/joined below), a
+# single query still asks DuckDB to hash the country's WHOLE T2M history
+# (up to ~16,400 days x 3 stats) against ALL of that country's births at
+# once. For most countries that's fine, but for India (1.27M births, 1.4B
+# exposure rows) the equivalent weekly script ran 12h and spilled 700GB+
+# without finishing. Splitting eligible births into fixed calendar-date
+# windows and restricting the exposure scan to each window's own ~4-year
+# span (window width + 12-month lookback) keeps the join's build side
+# bounded to roughly the scale that already runs cleanly in minutes
+# (confirmed on Nigeria: ~318M exposure rows, ~52K births), no matter how
+# large the country is.
+batch_width_days <- 1095 # ~3 calendar years
+
 for (cc in sort(countries)) {
   out_path <- file.path(out_dir, sprintf("br_mob_T2M_bins_%s.parquet", cc))
 
@@ -166,118 +182,246 @@ for (cc in sort(countries)) {
         ))
       }
 
+      br_path <- file.path(br_dir, sprintf("BR_%s.parquet", cc))
+
+      # Cheap up front: BR/psu_metadata are small, and MIN/MAX on exposure's
+      # date column is answered from parquet column statistics, not a full
+      # decode. min_bd/max_bd bound the ELIGIBLE births only, so every batch
+      # window below is guaranteed non-degenerate (any birth_month_date
+      # between them already satisfies the coverage check, since that check
+      # is just a fixed interval on birth_month_date).
+      bounds <- DBI::dbGetQuery(
+        con,
+        sprintf(
+          "WITH births AS (
+             SELECT MAKE_DATE(1900 + (b.b3 - 1) // 12, ((b.b3 - 1) %% 12) + 1, 1) AS birth_month_date
+             FROM read_parquet('%s') b
+             INNER JOIN read_parquet('%s') p
+               ON b.SurveyId = p.SurveyId AND b.DHSCLUST = p.DHSCLUST
+           ),
+           coverage AS (
+             SELECT MIN(date::DATE) AS min_date, MAX(date::DATE) AS max_date FROM read_parquet('%s')
+           ),
+           eligible AS (
+             SELECT birth_month_date FROM births, coverage
+             WHERE birth_month_date - INTERVAL 12 MONTH >= coverage.min_date
+               AND birth_month_date - INTERVAL 1 DAY <= coverage.max_date
+           )
+           SELECT MIN(birth_month_date) AS min_bd, MAX(birth_month_date) AS max_bd, COUNT(*) AS n FROM eligible",
+          br_path,
+          psu_metadata_path,
+          t2m_path
+        )
+      )
+
+      # No eligible births: fall through with a single degenerate (empty)
+      # window rather than a separate code path, so the batch query below
+      # (and its guaranteed-matching output schema) stays the only place that
+      # writes rows.
+      if (is.na(bounds$n) || bounds$n == 0) {
+        min_bd <- max_bd <- Sys.Date()
+      } else {
+        min_bd <- as.Date(bounds$min_bd)
+        max_bd <- as.Date(bounds$max_bd)
+      }
+      batch_starts <- seq(min_bd, max_bd, by = batch_width_days)
+      batch_ends <- c(batch_starts[-1], max_bd + 1)
+
+      # Batch fragments live under out_dir (not spill_dir, which is wiped
+      # unconditionally in `finally` below) so a crash partway through a big
+      # country like India leaves completed batches in place - the
+      # file.exists()/file.size() skip below then resumes instead of
+      # redoing them.
+      batch_dir <- file.path(out_dir, "_batches_tmp", cc)
+      dir.create(batch_dir, showWarnings = FALSE, recursive = TRUE)
+
+      for (i in seq_along(batch_starts)) {
+        batch_out <- file.path(batch_dir, sprintf("batch_%04d.parquet", i))
+        if (file.exists(batch_out) && file.size(batch_out) > 0) {
+          next
+        }
+        w_start <- batch_starts[i]
+        w_end <- batch_ends[i]
+
+        DBI::dbExecute(
+          con,
+          sprintf(
+            "COPY (
+               WITH births AS (
+                 SELECT
+                   b.SurveyId,
+                   b.caseid,
+                   b.bord,
+                   p.DHSID,
+                   p.file_source,
+                   MAKE_DATE(1900 + (b.b3 - 1) // 12, ((b.b3 - 1) %% 12) + 1, 1) AS birth_month_date
+                 FROM read_parquet('%s') b
+                 INNER JOIN read_parquet('%s') p
+                   ON b.SurveyId = p.SurveyId AND b.DHSCLUST = p.DHSCLUST
+               ),
+               eligible_births AS (
+                 SELECT * FROM births
+                 WHERE birth_month_date >= DATE '%s' AND birth_month_date < DATE '%s'
+               ),
+               -- Restricting the exposure scan to this batch's own date span
+               -- (window width + 12-month lookback) is what keeps the join's
+               -- build side bounded no matter how large the country is - see
+               -- the batch_width_days comment above the main loop.
+               exposure AS (
+                 SELECT DHSID, file_source, date::DATE AS date, stat, value
+                 FROM read_parquet('%s')
+                 WHERE date::DATE >= DATE '%s' - INTERVAL 12 MONTH
+                   AND date::DATE < DATE '%s'
+               ),
+               climatology AS (%s),
+               -- The exposure join matches on DHSID/file_source equality plus a
+               -- date RANGE (12 months before each birth). DuckDB's hash join can
+               -- only key on the equality columns - the date range is applied
+               -- afterward as a residual filter against every exposure row
+               -- sharing that cluster's (DHSID, file_source), i.e. that cluster's
+               -- FULL history, not just the 12 months actually needed, and that
+               -- candidate set gets built once per birth at that cluster.
+               -- Generating the exact dates each birth needs up front turns this
+               -- into a pure equality join on (DHSID, file_source, date). 366
+               -- days safely covers any 12-calendar-month span (365 or 366
+               -- depending on whether it includes a leap February); the real
+               -- month number is recomputed below from exp_date, and the
+               -- joined_f filter still drops any day that ends up outside
+               -- months 1-12 (i.e. day_offset 365/366 when the window is
+               -- shorter), so this doesn't change which days count.
+               day_offsets AS (
+                 SELECT UNNEST(generate_series(1, 366)) AS day_offset
+               ),
+               births_days AS (
+                 SELECT
+                   eligible_births.SurveyId,
+                   eligible_births.caseid,
+                   eligible_births.bord,
+                   eligible_births.DHSID,
+                   eligible_births.file_source,
+                   eligible_births.birth_month_date,
+                   eligible_births.birth_month_date - (day_offset * INTERVAL 1 DAY) AS exp_date
+                 FROM eligible_births
+                 CROSS JOIN day_offsets
+               ),
+               joined AS (
+                 SELECT
+                   births_days.SurveyId,
+                   births_days.caseid,
+                   births_days.bord,
+                   births_days.DHSID,
+                   DATE_DIFF(
+                     'month',
+                     DATE_TRUNC('month', births_days.exp_date),
+                     births_days.birth_month_date
+                   ) AS month,
+                   exposure.stat,
+                   %s AS abs_bin,
+                   %s AS rel_bin
+                 FROM births_days
+                 INNER JOIN exposure
+                   ON births_days.DHSID = exposure.DHSID
+                  AND births_days.file_source = exposure.file_source
+                  AND births_days.exp_date = exposure.date
+                 LEFT JOIN climatology c
+                   ON births_days.DHSID = c.DHSID
+                  AND births_days.file_source = c.file_source
+                  AND exposure.stat = c.stat
+               ),
+               joined_f AS MATERIALIZED (SELECT * FROM joined WHERE month BETWEEN 1 AND 12),
+               abs_bins(bin) AS (
+                 VALUES ('<0'), ('0-5'), ('5-10'), ('10-15'), ('15-20'),
+                        ('20-25'), ('25-30'), ('30-35'), ('35-40'), ('>=40')
+               ),
+               rel_bins(bin) AS (
+                 VALUES ('p0-10'), ('p10-20'), ('p20-30'), ('p30-40'), ('p40-50'),
+                        ('p50-60'), ('p60-70'), ('p70-80'), ('p80-90'), ('p90-100')
+               ),
+               abs_counts AS (
+                 SELECT SurveyId, caseid, bord, DHSID, month, stat, abs_bin AS bin, COUNT(*) AS n_days
+                 FROM joined_f
+                 GROUP BY SurveyId, caseid, bord, DHSID, month, stat, abs_bin
+               ),
+               rel_counts AS (
+                 SELECT SurveyId, caseid, bord, DHSID, month, stat, rel_bin AS bin, COUNT(*) AS n_days
+                 FROM joined_f
+                 WHERE rel_bin IS NOT NULL
+                 GROUP BY SurveyId, caseid, bord, DHSID, month, stat, rel_bin
+               ),
+               -- Same distinct (birth,month,stat) keys as scanning joined_f directly
+               -- (every row has a non-null abs_bin / a rel_bin-not-null filter
+               -- matches rel_counts exactly), but reads the already-aggregated,
+               -- far smaller counts tables instead of re-scanning the exploded
+               -- births x days join.
+               period_stat AS (
+                 SELECT DISTINCT SurveyId, caseid, bord, DHSID, month, stat FROM abs_counts
+               ),
+               period_stat_clim AS (
+                 SELECT DISTINCT SurveyId, caseid, bord, DHSID, month, stat FROM rel_counts
+               )
+               SELECT
+                 ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.month,
+                 'T2M' AS variable, ps.stat, 'absolute' AS bin_type, ab.bin,
+                 COALESCE(ac.n_days, 0) AS n_days
+               FROM period_stat ps
+               CROSS JOIN abs_bins ab
+               LEFT JOIN abs_counts ac
+                 ON ac.SurveyId = ps.SurveyId AND ac.caseid = ps.caseid AND ac.bord = ps.bord
+                AND ac.DHSID = ps.DHSID AND ac.month = ps.month AND ac.stat = ps.stat AND ac.bin = ab.bin
+               UNION ALL
+               SELECT
+                 ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.month,
+                 'T2M' AS variable, ps.stat, 'relative' AS bin_type, rb.bin,
+                 COALESCE(rc.n_days, 0) AS n_days
+               FROM period_stat_clim ps
+               CROSS JOIN rel_bins rb
+               LEFT JOIN rel_counts rc
+                 ON rc.SurveyId = ps.SurveyId AND rc.caseid = ps.caseid AND rc.bord = ps.bord
+                AND rc.DHSID = ps.DHSID AND rc.month = ps.month AND rc.stat = ps.stat AND rc.bin = rb.bin
+             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
+            br_path,
+            psu_metadata_path,
+            format(w_start),
+            format(w_end),
+            t2m_path,
+            format(w_start),
+            format(w_end),
+            climatology_sql,
+            abs_bin_case,
+            rel_bin_case,
+            batch_out
+          )
+        )
+        message(sprintf(
+          "    batch %d/%d (%s to %s) done",
+          i,
+          length(batch_starts),
+          w_start,
+          w_end
+        ))
+      }
+
+      # Plain concatenation, not a re-aggregation: a birth's 12-month window
+      # never crosses a batch boundary (batches split on birth_month_date,
+      # and each batch already produced the full densified bin shape
+      # independently for its own births), so merging is just stacking the
+      # fragments - no ORDER BY. A global sort here looks harmless (it's
+      # what the original single-query version did), but it's the same trap
+      # 02_insert_era5.R already documents: sorting India-scale output
+      # spills far more than the data itself (confirmed on the weekly
+      # version of this script - merging ~16GB of IA batch fragments with
+      # ORDER BY spilled 1.1TB and was still growing). Nothing downstream
+      # requires pre-sorted output (same reasoning as 02_insert_era5.R's
+      # final write - a consumer that needs an order sorts it itself).
       DBI::dbExecute(
         con,
         sprintf(
-          "COPY (
-             WITH births AS (
-               SELECT
-                 b.SurveyId,
-                 b.caseid,
-                 b.bord,
-                 p.DHSID,
-                 p.file_source,
-                 MAKE_DATE(1900 + (b.b3 - 1) // 12, ((b.b3 - 1) %% 12) + 1, 1) AS birth_month_date
-               FROM read_parquet('%s') b
-               INNER JOIN read_parquet('%s') p
-                 ON b.SurveyId = p.SurveyId AND b.DHSCLUST = p.DHSCLUST
-             ),
-             exposure AS (
-               SELECT DHSID, file_source, date::DATE AS date, stat, value
-               FROM read_parquet('%s')
-             ),
-             climatology AS (%s),
-             coverage AS (
-               SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM exposure
-             ),
-             eligible_births AS (
-               SELECT births.*
-               FROM births, coverage
-               WHERE births.birth_month_date - INTERVAL 12 MONTH >= coverage.min_date
-                 AND births.birth_month_date - INTERVAL 1 DAY <= coverage.max_date
-             ),
-             joined AS (
-               SELECT
-                 eligible_births.SurveyId,
-                 eligible_births.caseid,
-                 eligible_births.bord,
-                 eligible_births.DHSID,
-                 DATE_DIFF(
-                   'month',
-                   DATE_TRUNC('month', exposure.date),
-                   eligible_births.birth_month_date
-                 ) AS month,
-                 exposure.stat,
-                 %s AS abs_bin,
-                 %s AS rel_bin
-               FROM eligible_births
-               INNER JOIN exposure
-                 ON eligible_births.DHSID = exposure.DHSID
-                AND eligible_births.file_source = exposure.file_source
-                AND exposure.date >= eligible_births.birth_month_date - INTERVAL 12 MONTH
-                AND exposure.date < eligible_births.birth_month_date
-               LEFT JOIN climatology c
-                 ON eligible_births.DHSID = c.DHSID
-                AND eligible_births.file_source = c.file_source
-                AND exposure.stat = c.stat
-             ),
-             joined_f AS (SELECT * FROM joined WHERE month BETWEEN 1 AND 12),
-             abs_bins(bin) AS (
-               VALUES ('<0'), ('0-5'), ('5-10'), ('10-15'), ('15-20'),
-                      ('20-25'), ('25-30'), ('30-35'), ('35-40'), ('>=40')
-             ),
-             rel_bins(bin) AS (
-               VALUES ('p0-10'), ('p10-20'), ('p20-30'), ('p30-40'), ('p40-50'),
-                      ('p50-60'), ('p60-70'), ('p70-80'), ('p80-90'), ('p90-100')
-             ),
-             period_stat AS (
-               SELECT DISTINCT SurveyId, caseid, bord, DHSID, month, stat FROM joined_f
-             ),
-             period_stat_clim AS (
-               SELECT DISTINCT SurveyId, caseid, bord, DHSID, month, stat
-               FROM joined_f WHERE rel_bin IS NOT NULL
-             ),
-             abs_counts AS (
-               SELECT SurveyId, caseid, bord, DHSID, month, stat, abs_bin AS bin, COUNT(*) AS n_days
-               FROM joined_f
-               GROUP BY SurveyId, caseid, bord, DHSID, month, stat, abs_bin
-             ),
-             rel_counts AS (
-               SELECT SurveyId, caseid, bord, DHSID, month, stat, rel_bin AS bin, COUNT(*) AS n_days
-               FROM joined_f
-               WHERE rel_bin IS NOT NULL
-               GROUP BY SurveyId, caseid, bord, DHSID, month, stat, rel_bin
-             )
-             SELECT
-               ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.month,
-               'T2M' AS variable, ps.stat, 'absolute' AS bin_type, ab.bin,
-               COALESCE(ac.n_days, 0) AS n_days
-             FROM period_stat ps
-             CROSS JOIN abs_bins ab
-             LEFT JOIN abs_counts ac
-               ON ac.SurveyId = ps.SurveyId AND ac.caseid = ps.caseid AND ac.bord = ps.bord
-              AND ac.DHSID = ps.DHSID AND ac.month = ps.month AND ac.stat = ps.stat AND ac.bin = ab.bin
-             UNION ALL
-             SELECT
-               ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.month,
-               'T2M' AS variable, ps.stat, 'relative' AS bin_type, rb.bin,
-               COALESCE(rc.n_days, 0) AS n_days
-             FROM period_stat_clim ps
-             CROSS JOIN rel_bins rb
-             LEFT JOIN rel_counts rc
-               ON rc.SurveyId = ps.SurveyId AND rc.caseid = ps.caseid AND rc.bord = ps.bord
-              AND rc.DHSID = ps.DHSID AND rc.month = ps.month AND rc.stat = ps.stat AND rc.bin = rb.bin
-             ORDER BY caseid, bord, month, stat, bin_type, bin
-           ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-          file.path(br_dir, sprintf("BR_%s.parquet", cc)),
-          psu_metadata_path,
-          t2m_path,
-          climatology_sql,
-          abs_bin_case,
-          rel_bin_case,
+          "COPY (SELECT * FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
+          file.path(batch_dir, "batch_*.parquet"),
           out_path
         )
       )
+      unlink(batch_dir, recursive = TRUE)
 
       # Sanity checks: clusters/births input -> eligible are the same
       # coverage-window drop as insert_br_mob_exposure.R (expected, just
