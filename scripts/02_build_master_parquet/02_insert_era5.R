@@ -26,7 +26,11 @@ load_env()
 
 # --- Configuration -----------------------------------------------------------
 
-dataset <- "era5" # "era5" or "utci" — must match scripts/01_download/ECMWF.R
+# "era5" or "utci" — must match scripts/01_download/ECMWF.R. Optionally passed
+# as the first CLI argument: Rscript 02_insert_era5.R utci
+cli_args <- commandArgs(trailingOnly = TRUE)
+dataset <- if (length(cli_args) >= 1) cli_args[1] else "era5"
+stopifnot(dataset %in% c("era5", "utci"))
 
 date_start <- "1980-01-01"
 date_end <- "2025-12-31"
@@ -255,11 +259,11 @@ message(sprintf(
 
 # DuckDB spills to disk when memory_limit is exceeded. For countries with
 # tens of thousands of clusters (e.g. India, ~57k) this can need tens of GB
-# of scratch space. Point <PREFIX>_SPILL_DIR (e.g. ERA5_SPILL_DIR,
-# UTCI_SPILL_DIR) at a volume with plenty of headroom in your .env if the
-# default (under DATA_IN_FOLDER) fills up.
+# of scratch space. Point ERA5_SPILL_DIR (shared by all datasets) at a volume
+# with plenty of headroom in your .env if the default (under DATA_IN_FOLDER)
+# fills up.
 spill_root <- Sys.getenv(
-  sprintf("%s_SPILL_DIR", toupper(file_prefix)),
+  "ERA5_SPILL_DIR",
   unset = file.path(
     Sys.getenv("DATA_IN_FOLDER"),
     toupper(file_prefix),
