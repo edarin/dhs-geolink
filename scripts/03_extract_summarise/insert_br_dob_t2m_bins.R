@@ -1,5 +1,6 @@
 message(sprintf("START %s", Sys.time()))
 source(here::here("R/setup.R"))
+source(here::here("R/sort_parquet.R"))
 load_env()
 
 # Companion to insert_br_dob_exposure.R: for the same 52 weekly windows
@@ -389,24 +390,24 @@ for (cc in sort(countries)) {
         ))
       }
 
-      # Plain concatenation, not a re-aggregation: a birth's 364-day window
-      # never crosses a batch boundary (batches split on birth_date, and each
-      # batch already produced the full densified bin shape independently for
-      # its own births), so merging is just stacking the fragments - no
-      # ORDER BY. A global sort here looks harmless (it's what the original
-      # single-query version did), but it's the same trap 02_insert_era5.R
-      # already documents: sorting India-scale output spills far more than
-      # the data itself (confirmed - merging ~16GB of IA batch fragments with
-      # ORDER BY spilled 1.1TB and was still growing). Nothing downstream
-      # requires pre-sorted output (same reasoning as 02_insert_era5.R's
-      # final write - a consumer that needs an order sorts it itself).
-      DBI::dbExecute(
+      # Merging is not a re-aggregation: a birth's 364-day window never
+      # crosses a batch boundary (batches split on birth_date, and each batch
+      # already produced the full densified bin shape for its own births), so
+      # the fragments only need stacking. But stacking them as-is keeps
+      # hash-join row order, which parquet compresses ~20x worse than rows
+      # grouped by birth (IA: 16GB vs ~0.7GB). A global ORDER BY is not the fix
+      # either - same trap 02_insert_era5.R documents: merging ~16GB of IA
+      # batch fragments with ORDER BY spilled 1.1TB and was still growing.
+      # sort_parquet_by_bucket() sorts per bucket of women instead (each
+      # bucket fits in memory), which gives the same compression. The result
+      # is grouped by birth, not globally sorted - a consumer that needs a
+      # global order sorts it itself.
+      sort_parquet_by_bucket(
         con,
-        sprintf(
-          "COPY (SELECT * FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-          file.path(batch_dir, "batch_*.parquet"),
-          out_path
-        )
+        src = file.path(batch_dir, "batch_*.parquet"),
+        out_path = out_path,
+        sort_key = "SurveyId, caseid, bord, stat, bin_type, week, bin",
+        tmp_dir = file.path(out_dir, "_sort_tmp", cc)
       )
       unlink(batch_dir, recursive = TRUE)
 
