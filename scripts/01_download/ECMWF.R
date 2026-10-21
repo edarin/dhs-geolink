@@ -411,7 +411,7 @@ if (check) {
   # with no entry is still checked for all-NA but not range-checked.
   plan(multisession, workers = 4)
 
-  future_lapply(unique_stems, function(stem) {
+  na_counts <- future_lapply(unique_stems, function(stem) {
     path <- file.path(parquet_points_dir, paste0(stem, ".parquet"))
     ts <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
 
@@ -433,10 +433,12 @@ if (check) {
         value_cols <- setdiff(names(d), "valid_time")
 
         issues <- c()
+        na_by_col <- integer(0)
         for (col in value_cols) {
           vals <- d[[col]]
           n <- length(vals)
           n_na <- sum(is.na(vals))
+          na_by_col[col] <- n_na
           if (n_na == n) {
             issues <- c(issues, sprintf("%s: all NA", col))
             next
@@ -458,10 +460,26 @@ if (check) {
             paste0("issues: ", paste(issues, collapse = "; "))
           )
         } else {
+          # Partly blank columns are not a failure: the CDS CSVs themselves
+          # contain blank hourly values (e.g. all of 1988-09-30 for UTCI),
+          # which 02_insert_era5.R handles by renormalising weights. They are
+          # logged here and summarised in partial_na.csv.
           writeLines(
-            c(paste0("stem: ", stem), "status: ok", paste0("timestamp: ", ts)),
+            c(
+              paste0("stem: ", stem),
+              "status: ok",
+              sprintf("n_na_%s: %d", names(na_by_col), na_by_col),
+              paste0("timestamp: ", ts)
+            ),
             file.path(check_log_dir, "processed", paste0(stem, ".log"))
           )
+          if (any(na_by_col > 0)) {
+            return(data.frame(
+              file_stem = stem,
+              variable = names(na_by_col),
+              n_na = unname(na_by_col)
+            ))
+          }
         }
       },
       error = function(e) {
@@ -483,6 +501,20 @@ if (check) {
     n_fail,
     length(unique_stems)
   ))
+  na_counts <- do.call(rbind, Filter(is.data.frame, na_counts))
+  if (!is.null(na_counts)) {
+    na_counts <- na_counts[na_counts$n_na > 0, ]
+    write.csv(
+      na_counts,
+      file.path(check_log_dir, "partial_na.csv"),
+      row.names = FALSE
+    )
+    message(sprintf(
+      "%d OK files contain blank (NA) hourly values (%d NA hours in total) - see partial_na.csv.",
+      length(unique(na_counts$file_stem)),
+      sum(na_counts$n_na)
+    ))
+  }
   writeLines(bad_stems, file.path(check_log_dir, "bad_stems.txt"))
   cluster_grid_map_db_failed <- cluster_grid_map_db |>
     filter(file_stem %in% bad_stems)

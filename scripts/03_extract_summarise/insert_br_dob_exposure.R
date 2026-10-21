@@ -126,6 +126,9 @@ link_birth_exposure <- function(var) {
                exposure AS (
                  SELECT DHSID, file_source, date::DATE AS date, stat, value
                  FROM read_parquet('%s')
+                 -- Days with no source data are stored as value = NULL (see
+                 -- 02_insert_era5.R); they carry no exposure, so drop them here.
+                 WHERE value IS NOT NULL
                ),
                coverage AS (
                  SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM exposure

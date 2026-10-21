@@ -14,9 +14,14 @@ load_env()
 #      cluster-to-gridpoint map so the join avoids floating-point comparisons.
 #   2. For each country, pass only the relevant parquet files to DuckDB —
 #      no need to scan all grid points on disk.
-#   3. DuckDB computes: weighted avg across grid points per cluster-hour, then
-#      daily mean/min/max across the 24 hourly values.
-#   4. Pivot to long format and write one parquet per variable x country.
+#   3. DuckDB computes: weighted avg across grid points per cluster-hour
+#      (renormalised over grid points with a non-NULL value), then daily
+#      mean/min/max across the 24 hourly values.
+#   4. Pivot to long format and write one parquet per variable x country;
+#      days with no data at all are kept as value = NULL.
+#   5. Write one coverage table per variable x country
+#      (<prefix>_<variable>/<prefix>_<variable>_coverage/<VARIABLE>_coverage_<country>.parquet)
+#      listing cluster-days that were not fully covered.
 #
 # Requires scripts/01_download/ECMWF.R (with the matching `dataset` switch)
 # to have already produced:
@@ -75,19 +80,29 @@ pts_view_cols_sql <- paste(
   sprintf("%s::DOUBLE AS %s", variables, variables),
   collapse = ",\n               "
 )
+# The CDS timeseries CSVs contain blank (-> NULL) hourly values at some grid
+# points (e.g. all of 1988-09-30 for UTCI, and recurring hours at some
+# high-altitude points). sum() skips NULLs, so a plain weighted sum over a
+# cluster's grid points would silently use weights that no longer add to 1
+# (values biased towards 0 K). Instead each hour is the weighted mean over
+# the grid points that DO have a value, and NULL only when none does.
+# <var>__w is the share of the cluster's weight that had a value that hour
+# (0-1); it is averaged over the day into the separate coverage table below.
 weighted_sum_cols_sql <- paste(
-  sprintf("sum(p.%s * m.weight::DOUBLE) AS %s", variables, variables),
+  sprintf(
+    "sum(p.%1$s * m.weight::DOUBLE) /
+       nullif(sum(m.weight::DOUBLE) FILTER (WHERE p.%1$s IS NOT NULL), 0) AS %1$s,
+     coalesce(sum(m.weight::DOUBLE) FILTER (WHERE p.%1$s IS NOT NULL), 0) /
+       sum(m.weight::DOUBLE) AS %1$s__w",
+    variables
+  ),
   collapse = ",\n                   "
 )
 agg_cols_sql <- paste(
   unlist(lapply(variables, function(v) {
     sprintf(
-      "avg(%s) AS %s_mean, min(%s) AS %s_min, max(%s) AS %s_max",
-      v,
-      v,
-      v,
-      v,
-      v,
+      "avg(%1$s) AS %1$s_mean, min(%1$s) AS %1$s_min, max(%1$s) AS %1$s_max,
+       avg(%1$s__w) AS %1$s__coverage",
       v
     )
   })),
@@ -100,6 +115,18 @@ unpivot_cols_sql <- paste(
   )),
   collapse = ", "
 )
+# Coverage rows are written for each variable only where the day was not
+# fully covered (coverage < 1), so the table stays small: a cluster-day that
+# is absent from it had data at every grid point for all 24 hours.
+coverage_union_sql <- paste(
+  sprintf(
+    "SELECT country, DHSID, file_source, date, '%1$s' AS variable,
+       %1$s__coverage AS coverage
+     FROM batch_agg WHERE %1$s__coverage < 1",
+    variables
+  ),
+  collapse = "\n             UNION ALL\n             "
+)
 
 out_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 check_log_dir <- here::here("logs", sprintf("%s_check", file_prefix))
@@ -109,6 +136,27 @@ parquet_points_dir <- file.path(
   toupper(file_prefix),
   "parquet_points"
 )
+
+# Coverage tables, one per variable x country, in a subfolder of the
+# variable's own folder:
+# dhs_geolink_db/<prefix>_<variable>/<prefix>_<variable>_coverage/<VARIABLE>_<country>.parquet
+# Readers of the main tables list/glob that folder non-recursively
+# (list.files(), '<dir>/*.parquet'), so the subfolder is never picked up.
+coverage_out_path <- function(var, ctry) {
+  file.path(
+    out_base,
+    variable_subfolder(var),
+    paste0(variable_subfolder(var), "_coverage"),
+    sprintf("%s_coverage_%s.parquet", toupper(var), ctry)
+  )
+}
+for (v in variables) {
+  dir.create(
+    dirname(coverage_out_path(v, "XX")),
+    showWarnings = FALSE,
+    recursive = TRUE
+  )
+}
 
 for (v in variables) {
   dir.create(
@@ -174,6 +222,20 @@ if (!file.exists(clean_map_path)) {
 
 countries <- sort(unique(cluster_grid_map_db_clean$country))
 
+# Optional second CLI argument: comma-separated country codes to restrict the
+# run to, e.g. Rscript 02_insert_era5.R utci MD,HN
+if (length(cli_args) >= 2) {
+  only_countries <- toupper(strsplit(cli_args[2], ",")[[1]])
+  unknown <- setdiff(only_countries, countries)
+  if (length(unknown) > 0) {
+    stop(sprintf(
+      "Unknown country code(s): %s",
+      paste(unknown, collapse = ", ")
+    ))
+  }
+  countries <- only_countries
+}
+
 # A country is considered fully processed only if all its variable output
 # files exist and contain every expected date — a file can exist but be
 # empty (0 bytes) or truncated (e.g. an interrupted run), so presence alone
@@ -202,7 +264,10 @@ country_is_complete <- function(ctry, con) {
     )
     isTRUE(n_dates >= expected_dates)
   }
-  all(vapply(variables, check_one, logical(1)))
+  # Countries joined before the coverage tables existed have none and must
+  # be redone to get them.
+  all(file.exists(coverage_out_path(variables, ctry))) &&
+    all(vapply(variables, check_one, logical(1)))
 }
 
 message("Checking which countries still need processing...")
@@ -338,7 +403,10 @@ future_lapply(countries, function(ctry) {
       # DHSID space, which is what makes the per-batch ORDER BY below
       # actually useful for row-group pruning on DHSID (see the final
       # merge step for why the sort itself lives here and not there).
-      ctry_dhsids <- ctry_map |> distinct(DHSID) |> arrange(DHSID) |> pull(DHSID)
+      ctry_dhsids <- ctry_map |>
+        distinct(DHSID) |>
+        arrange(DHSID) |>
+        pull(DHSID)
       n_batches <- ceiling(length(ctry_dhsids) / dhsid_batch_size)
 
       # Temp dir for per-batch parquet fragments; merged into final output at end
@@ -419,6 +487,43 @@ future_lapply(countries, function(ctry) {
         # row-group pruning on DHSID still works downstream without paying
         # for a global sort.
         batch_out <- file.path(ctry_tmp_dir, sprintf("batch_%04d.parquet", b))
+        coverage_out <- file.path(
+          ctry_tmp_dir,
+          sprintf("coverage_%04d.parquet", b)
+        )
+        # Daily stats + coverage materialised once (one batch: ~50 clusters x
+        # ~17k days, small) and then written out twice: long-format stats
+        # and the sparse coverage rows.
+        DBI::dbExecute(
+          con,
+          sprintf(
+            "CREATE OR REPLACE TEMP TABLE batch_agg AS
+             SELECT country, DHSID, file_source, date,
+               %s
+             FROM (
+               SELECT m.country, m.DHSID, m.file_source, p.date,
+                 %s
+               FROM pts p
+               INNER JOIN batch_map m USING (file_stem)
+               GROUP BY m.country, m.DHSID, m.file_source, p.date, p.ts
+             )
+             GROUP BY country, DHSID, file_source, date",
+            agg_cols_sql,
+            weighted_sum_cols_sql
+          )
+        )
+        # Coverage is written before the batch file: the batch file's
+        # existence is what marks a batch as done on resume.
+        DBI::dbExecute(
+          con,
+          sprintf(
+            "COPY (%s) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
+            coverage_union_sql,
+            coverage_out
+          )
+        )
+        # INCLUDE NULLS keeps days with no data at all (e.g. 1988-09-30 in
+        # UTCI) as value = NULL rows, so every cluster has every date.
         DBI::dbExecute(
           con,
           sprintf(
@@ -427,27 +532,15 @@ future_lapply(countries, function(ctry) {
                  regexp_replace(measure, '_(mean|min|max)$', '') AS variable,
                  regexp_extract(measure, '_(mean|min|max)$', 1) AS stat,
                  value
-               FROM (
-                 SELECT country, DHSID, file_source, date,
-                   %s
-                 FROM (
-                   SELECT m.country, m.DHSID, m.file_source, p.date,
-                     %s
-                   FROM pts p
-                   INNER JOIN batch_map m USING (file_stem)
-                   GROUP BY m.country, m.DHSID, m.file_source, p.date, p.ts
-                 )
-                 GROUP BY country, DHSID, file_source, date
-               )
-               UNPIVOT (value FOR measure IN (%s))
+               FROM batch_agg
+               UNPIVOT INCLUDE NULLS (value FOR measure IN (%s))
                ORDER BY DHSID, date
              ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-            agg_cols_sql,
-            weighted_sum_cols_sql,
             unpivot_cols_sql,
             batch_out
           )
         )
+        DBI::dbExecute(con, "DROP TABLE batch_agg")
 
         duckdb::duckdb_unregister(con, "batch_map")
         if (b %% 20 == 0 || b == n_batches) {
@@ -459,8 +552,7 @@ future_lapply(countries, function(ctry) {
       # Merge all batch parquets for this country into final output files
       batch_files_glob <- file.path(ctry_tmp_dir, "batch_*.parquet")
       if (
-        length(list.files(ctry_tmp_dir, pattern = "^batch_.*\\.parquet$")) ==
-          0
+        length(list.files(ctry_tmp_dir, pattern = "^batch_.*\\.parquet$")) == 0
       ) {
         message(sprintf("    No data produced for %s.", ctry))
         return(invisible(NULL))
@@ -529,10 +621,32 @@ future_lapply(countries, function(ctry) {
         }
       }
 
+      # Written last, after the variable outputs: country_is_complete()
+      # requires these files, so a crash before here gets the country redone.
+      for (var in variables) {
+        DBI::dbExecute(
+          con,
+          sprintf(
+            "COPY (
+               SELECT country, DHSID, file_source, date, coverage
+               FROM read_parquet('%s')
+               WHERE variable = '%s'
+               ORDER BY DHSID, date
+             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
+            file.path(ctry_tmp_dir, "coverage_*.parquet"),
+            var,
+            coverage_out_path(var, ctry)
+          )
+        )
+      }
+
       unlink(ctry_tmp_dir, recursive = TRUE)
       message(sprintf(
         "    Written %s for %s",
-        paste(sprintf("%s_%s.parquet", toupper(variables), ctry), collapse = ", "),
+        paste(
+          sprintf("%s_%s.parquet", toupper(variables), ctry),
+          collapse = ", "
+        ),
         ctry
       ))
     },

@@ -84,7 +84,8 @@ for (cc in sort(countries)) {
              WITH filtered AS (
                SELECT DHSID, file_source, stat, value
                FROM read_parquet('%s')
-               WHERE date::DATE BETWEEN DATE '%s' AND DATE '%s'
+               WHERE value IS NOT NULL
+                 AND date::DATE BETWEEN DATE '%s' AND DATE '%s'
              ),
              agg AS (
                SELECT

@@ -271,7 +271,8 @@ for (cc in sort(countries)) {
                exposure AS (
                  SELECT DHSID, file_source, date::DATE AS date, stat, value
                  FROM read_parquet('%s')
-                 WHERE date::DATE >= DATE '%s' - INTERVAL 12 MONTH
+                 WHERE value IS NOT NULL -- no-data days (value = NULL) would otherwise fall into the CASE ELSE bin
+                   AND date::DATE >= DATE '%s' - INTERVAL 12 MONTH
                    AND date::DATE < DATE '%s'
                ),
                climatology AS (%s),
