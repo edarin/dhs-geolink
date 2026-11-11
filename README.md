@@ -3,6 +3,8 @@
 Project name: **dhs_geolink**.  
 R package identifier: **dhsgeolink**.
 
+_Last updated 2026-11-11_
+
 ## Aim
 
 Develop linkage between DHS clusters and ERA5, LGHAP (air pollutants), UTCI data, and Köppen-Geiger classification.
@@ -131,7 +133,7 @@ the time at 5 km, ~87% at 25 km, ~81% at 50 km and ~67% at 100 km (main group A-
 by [05_insert_koppen_geiger.R](scripts/02_build_master_parquet/05_insert_koppen_geiger.R):
 
 <!-- koppenGeiger_imputation:start -->
-_12 of 180164 clusters (0.007%) have no land in their buffer; 12 were imputed from the nearest land within 100 km, 0 have no land within that radius and stay NA. Last updated 2026-11-11._
+_12 of 180164 clusters (0.007%) have no land in their buffer; 12 were imputed from the nearest land within 100 km, 0 have no land within that radius and stay NA._
 
 | Survey | Clusters | DHSID | Nearest land (km) |
 | --- | ---: | --- | --- |
