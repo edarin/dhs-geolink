@@ -133,11 +133,11 @@ if ("lghap_pm25" %in% available) {
   lghap_pm25 <- tbl(con, "lghap_pm25")
 
   lghap_pm25 |>
-    mutate(year = year(as.Date(date))) |>
-    filter(stat == "mean" & country == 'AL' & year == 2020) |>
-    inner_join(psu_metadata, by = c("DHSID", "file_source")) |>
-    arrange(DHSID, date) |>
-    head(10) |>
+    # mutate(year = year(as.Date(date))) |>
+    # filter(stat == "mean" & country == 'AL' & year == 2020) |>
+    # inner_join(psu_metadata, by = c("DHSID", "file_source")) |>
+    # arrange(DHSID, date) |>
+    # head(10) |>
     collect()
 }
 
@@ -187,10 +187,10 @@ if (all(c("lghap_pm25", "lghap_aod") %in% available)) {
 if ("br_dob_pm25" %in% available) {
   br_dob_pm25 <- tbl(con, "br_dob_pm25")
 
-  br_dob_pm25 |>
-    filter(SurveyId == "AL2017DHS") |>
-    arrange(caseid, bord, week, stat) |>
-    head(15) |>
+  a <- br_dob_pm25 |>
+    filter(stat == "mean") |>
+    #arrange(caseid, bord, week, stat) |>
+    #head(15) |>
     collect()
 }
 
@@ -241,7 +241,10 @@ if (all(c("br_dob_pm25", "br_dob_t2m") %in% available)) {
     select(SurveyId, caseid, bord, DHSID, week, mean_t2m = value)
 
   pm25_weekly_mean |>
-    inner_join(t2m_weekly_mean, by = c("SurveyId", "caseid", "bord", "DHSID", "week")) |>
+    inner_join(
+      t2m_weekly_mean,
+      by = c("SurveyId", "caseid", "bord", "DHSID", "week")
+    ) |>
     filter(SurveyId == "AL2017DHS") |>
     arrange(caseid, bord, week) |>
     head(10) |>
@@ -260,7 +263,31 @@ if (all(c("br_dob_pm25", "br_dob") %in% available)) {
     inner_join(br_dob, by = c("SurveyId", "caseid", "bord")) |>
     filter(SurveyId == "AL2017DHS") |>
     group_by(b4) |>
-    summarise(mean_pm25_week1 = mean(value, na.rm = TRUE), n = n(), .groups = "drop") |>
+    summarise(
+      mean_pm25_week1 = mean(value, na.rm = TRUE),
+      n = n(),
+      .groups = "drop"
+    ) |>
+    collect()
+}
+
+# ── 13. Köppen-Geiger climate class of each cluster (static, per period) ───
+#       (join key: DHSID, file_source) - kg_majority is the class covering
+#       most of the buffer's land; join the legend for names/colours
+
+if (all(c("koppenGeiger", "koppenGeiger_metadata") %in% available)) {
+  tbl(con, "koppenGeiger") |>
+    filter(period == "1991_2020") |>
+    inner_join(
+      tbl(con, "psu_metadata") |> select(DHSID, file_source, SurveyId),
+      by = c("DHSID", "file_source")
+    ) |>
+    filter(SurveyId == "AL2017DHS") |>
+    left_join(
+      tbl(con, "koppenGeiger_metadata"),
+      by = c("kg_majority" = "kg_code")
+    ) |>
+    count(kg_majority_class, kg_description, sort = TRUE) |>
     collect()
 }
 

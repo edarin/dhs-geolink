@@ -153,7 +153,16 @@ connect_dhs_geolink_db <- function(
     br_dob_t2m = file.path(db_dir, "br_dob_t2m", "*.parquet"),
     t2m_climatology = file.path(db_dir, "t2m_climatology", "*.parquet"),
     br_dob_t2m_bins = file.path(db_dir, "br_dob_t2m_bins", "*.parquet"),
-    br_mob_t2m_bins = file.path(db_dir, "br_mob_t2m_bins", "*.parquet")
+    br_mob_t2m_bins = file.path(db_dir, "br_mob_t2m_bins", "*.parquet"),
+    era5_utci = file.path(db_dir, "era5_utci", "*.parquet"),
+    br_dob_utci = file.path(db_dir, "br_dob_utci", "*.parquet"),
+    br_mob_utci = file.path(db_dir, "br_mob_utci", "*.parquet"),
+    utci_climatology = file.path(db_dir, "utci_climatology", "*.parquet"),
+    br_dob_utci_bins = file.path(db_dir, "br_dob_utci_bins", "*.parquet"),
+    br_mob_utci_bins = file.path(db_dir, "br_mob_utci_bins", "*.parquet"),
+    koppenGeiger = file.path(db_dir, "koppenGeiger", "*.parquet"),
+    koppenGeiger_frac = file.path(db_dir, "koppenGeiger_frac", "*.parquet"),
+    koppenGeiger_metadata = file.path(db_dir, "koppenGeiger_metadata.parquet")
   )
 
   for (name in names(tables)) {
@@ -278,4 +287,28 @@ extract_zip_files <- function(
   }
 
   invisible(list(extracted = extracted, skipped = skipped, failed = failed))
+}
+
+#' Replace a generated section of a markdown file
+#'
+#' Rewrites the lines between `<!-- <section>:start -->` and
+#' `<!-- <section>:end -->` in `path` (typically README.md), so tables and
+#' counts produced by a pipeline script stay in sync with the documentation.
+#' Leaves the file untouched (with a warning) if the markers are missing.
+#'
+#' @param section Marker name, e.g. `"koppenGeiger_imputation"`.
+#' @param lines Character vector of markdown lines to insert.
+#' @param path File to update.
+#' @return `TRUE` if the file was updated, invisibly.
+update_readme_section <- function(section, lines, path = here::here("README.md")) {
+  readme <- readLines(path, warn = FALSE, encoding = "UTF-8")
+  start <- match(sprintf("<!-- %s:start -->", section), readme)
+  end <- match(sprintf("<!-- %s:end -->", section), readme)
+  if (is.na(start) || is.na(end) || end <= start) {
+    warning(sprintf("Markers for '%s' not found in %s - not updated.", section, path))
+    return(invisible(FALSE))
+  }
+  readme <- c(readme[seq_len(start)], lines, readme[end:length(readme)])
+  writeLines(readme, path, useBytes = TRUE)
+  invisible(TRUE)
 }
