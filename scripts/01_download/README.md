@@ -21,5 +21,13 @@ Scripts to download source inputs into local staging files (`DATA_IN_FOLDER`/`DA
   stats to one parquet per country per month. Joining those into per-country master files is
   [`02_build_master_parquet/03_insert_lghap.R`](../02_build_master_parquet/03_insert_lghap.R).
 
+- **KoppenGeiger.R** — downloads the Beck et al. (2023) 1-km Köppen-Geiger maps
+  (`koppen_geiger_tif.zip`) from figshare, verifying its MD5 against the checksum figshare
+  publishes, and unzips the requested layers (historical periods by default) plus `legend.txt`
+  into `Koppen-Geiger/extracted/`. Cluster classification is
+  [`02_build_master_parquet/05_insert_koppen_geiger.R`](../02_build_master_parquet/05_insert_koppen_geiger.R).
+  The download helpers are generic ([`R/url_download.R`](../../R/url_download.R):
+  `url_download()`, `figshare_files()`).
+
 Each script gates its stages behind boolean flags near the top (`download`, `extract`, `check`,
 etc.) so re-running only does the work that hasn't completed yet.
