@@ -12,6 +12,7 @@ packages <- c(
   "rnaturalearth",
   "rnaturalearthdata",
   "here",
+  "jsonlite",
   "geodata",
   "ncdf4",
   "zen4R",
