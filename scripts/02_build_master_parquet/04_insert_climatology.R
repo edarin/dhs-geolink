@@ -1,13 +1,17 @@
 message(sprintf("START %s", Sys.time()))
 source(here::here("R/setup.R"))
+source(here::here("R/bin_config.R"))
 load_env()
 
-# Builds a per-cluster T2M climatology reference table: for every
-# (DHSID, file_source, stat) in era5_t2m, the 9 decile cutoffs (p10..p90) of
+# Builds a per-cluster climatology reference table for one variable (T2M or
+# UTCI, see R/bin_config.R): for every (DHSID, file_source, stat) in its
+# source table (era5_t2m / era5_utci), the 9 decile cutoffs (p10..p90) of
 # the daily-value distribution over a fixed 1980-2010 reference period.
+# Variable is the first CLI argument (default T2M):
+#   Rscript 04_insert_climatology.R utci
 #
-# This feeds the "relative bin" metric in insert_br_dob_t2m_bins.R and
-# insert_br_mob_t2m_bins.R: a day's exposure is judged against these
+# This feeds the "relative bin" metric in insert_br_dob_bins.R and
+# insert_br_mob_bins.R: a day's exposure is judged against these
 # cluster-and-stat-specific thresholds rather than a fixed global cutoff, so
 # e.g. a day in the local 90th-percentile-warm range is flagged the same way
 # whether the cluster's climate is temperate or already hot. Thresholds are
@@ -23,26 +27,29 @@ load_env()
 climatology_start <- "1980-01-01"
 climatology_end <- "2010-12-31"
 
+var <- bin_variable_from_args()
+
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
-t2m_dir <- file.path(db_base, "era5_t2m")
-out_dir <- file.path(db_base, "t2m_climatology")
+source_dir <- file.path(db_base, bin_variables[[var]]$source)
+out_dir <- file.path(db_base, sprintf("%s_climatology", tolower(var)))
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
 countries <- gsub(
-  "^T2M_|\\.parquet$",
+  sprintf("^%s_|\\.parquet$", var),
   "",
-  list.files(t2m_dir, pattern = "\\.parquet$")
+  list.files(source_dir, pattern = "\\.parquet$")
 )
 
 message(sprintf(
-  "T2M climatology: computing for %d countries over %s..%s",
+  "%s climatology: computing for %d countries over %s..%s",
+  var,
   length(countries),
   climatology_start,
   climatology_end
 ))
 
 for (cc in sort(countries)) {
-  out_path <- file.path(out_dir, sprintf("T2M_climatology_%s.parquet", cc))
+  out_path <- file.path(out_dir, sprintf("%s_climatology_%s.parquet", var, cc))
 
   # A 0-byte file means a previous run's COPY started but was interrupted
   # (session teardown, OOM, etc.) before finishing - file.exists() alone
@@ -67,7 +74,7 @@ for (cc in sort(countries)) {
   spill_dir <- file.path(
     Sys.getenv("ERA5_SPILL_DIR"),
     "duckdb_spill",
-    "t2m_climatology",
+    sprintf("%s_climatology", tolower(var)),
     cc
   )
   dir.create(spill_dir, showWarnings = FALSE, recursive = TRUE)
@@ -108,7 +115,7 @@ for (cc in sort(countries)) {
              FROM agg
              ORDER BY DHSID, file_source, stat, percentile
            ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-          file.path(t2m_dir, sprintf("T2M_%s.parquet", cc)),
+          file.path(source_dir, sprintf("%s_%s.parquet", var, cc)),
           climatology_start,
           climatology_end,
           out_path

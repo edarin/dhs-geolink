@@ -31,11 +31,12 @@ exposure_sources <- list(
   PM25 = "lghap_pm25",
   AOD = "lghap_aod",
   T2M = "era5_t2m",
-  TP = "era5_tp"
+  TP = "era5_tp",
+  UTCI = "era5_utci"
 )
 
 # Which variables to process this run.
-vars_to_process <- c("PM25", "T2M", "TP")
+vars_to_process <- c("PM25", "T2M", "TP", "UTCI")
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 br_dob_dir <- file.path(db_base, "dhs_br_dob")

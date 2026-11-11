@@ -1,19 +1,25 @@
 message(sprintf("START %s", Sys.time()))
 source(here::here("R/setup.R"))
 source(here::here("R/sort_parquet.R"))
+source(here::here("R/bin_config.R"))
 load_env()
 
 # Companion to insert_br_dob_exposure.R: for the same 52 weekly windows
 # before each birth's exact birth_date (b18), counts how many of a week's 7
 # days fall into each of two kinds of temperature bin, separately per stat
 # (mean/min/max):
-#   - absolute: fixed 5C-wide cutoffs (<0, 0-5, 5-10, ..., 35-40, >=40)
+#   - absolute: fixed cutoffs in C (T2M: 5C-wide, <0 ... >=40; UTCI: the
+#     10 thermal-stress categories) - see R/bin_config.R
 #   - relative: decile bins (p0-10, p10-20, ..., p90-100) defined by each
-#     cluster's own 1980-2010 climatology (see 04_insert_t2m_climatology.R
+#     cluster's own 1980-2010 climatology (see 04_insert_climatology.R
 #     under scripts/02_build_master_parquet/) - a day is compared against
 #     the LOCAL normal for that cluster/stat, not a global cutoff.
 #
-# T2M only (scope of this metric for now). Output is long format, one row
+# Runs for one variable per call - T2M (default) or UTCI, passed as the
+# first CLI argument (Rscript insert_br_dob_bins.R utci). Each variable's
+# source table, absolute cutoffs and labels live in R/bin_config.R; for
+# UTCI the absolute bins are the thermal-stress categories rather than 5C
+# steps, and relative bins use utci_climatology. Output is long format, one row
 # per (birth, week, stat, bin_type, bin), densified so every bin gets a row
 # (n_days = 0 where nothing fell in it) - absolute bins are always dense
 # since they don't depend on climatology; relative bins are only produced
@@ -22,15 +28,17 @@ load_env()
 # rows rather than a misleading run of zeros.
 #
 # Same eligibility rule as insert_br_dob_exposure.R: births whose full
-# 364-day window doesn't fit inside era5_t2m's date coverage are dropped
+# 364-day window doesn't fit inside the source table's date coverage are dropped
 # entirely.
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 br_dob_dir <- file.path(db_base, "dhs_br_dob")
 psu_metadata_path <- file.path(db_base, "psu_metadata.parquet")
-t2m_dir <- file.path(db_base, "era5_t2m")
-climatology_dir <- file.path(db_base, "t2m_climatology")
-out_dir <- file.path(db_base, "br_dob_t2m_bins")
+var <- bin_variable_from_args()
+cfg <- bin_variables[[var]]
+exposure_dir <- file.path(db_base, cfg$source)
+climatology_dir <- file.path(db_base, sprintf("%s_climatology", tolower(var)))
+out_dir <- file.path(db_base, sprintf("br_dob_%s_bins", tolower(var)))
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
 dob_countries <- gsub(
@@ -41,30 +49,21 @@ dob_countries <- gsub(
 
 countries <- intersect(
   dob_countries,
-  gsub("^T2M_|\\.parquet$", "", list.files(t2m_dir, pattern = "\\.parquet$"))
+  gsub(sprintf("^%s_|\\.parquet$", var), "", list.files(exposure_dir, pattern = "\\.parquet$"))
 )
 message(sprintf(
-  "T2M bins (dob/weekly): linking %d countries (dhs_br_dob x era5_t2m x t2m_climatology)",
-  length(countries)
+  "%s bins (dob/weekly): linking %d countries (dhs_br_dob x %s x %s_climatology)",
+  var,
+  length(countries),
+  cfg$source,
+  tolower(var)
 ))
 
 # Shared bin-boundary CASE expressions (Kelvin in, label out). Absolute
-# converts to Celsius first; relative compares directly in Kelvin against
+# (generated from R/bin_config.R) converts to Celsius first; relative compares directly in Kelvin against
 # that row's own climatology thresholds (also stored in Kelvin), so no unit
 # conversion is needed there.
-abs_bin_case <- "
-  CASE
-    WHEN (exposure.value - 273.15) < 0 THEN '<0'
-    WHEN (exposure.value - 273.15) < 5 THEN '0-5'
-    WHEN (exposure.value - 273.15) < 10 THEN '5-10'
-    WHEN (exposure.value - 273.15) < 15 THEN '10-15'
-    WHEN (exposure.value - 273.15) < 20 THEN '15-20'
-    WHEN (exposure.value - 273.15) < 25 THEN '20-25'
-    WHEN (exposure.value - 273.15) < 30 THEN '25-30'
-    WHEN (exposure.value - 273.15) < 35 THEN '30-35'
-    WHEN (exposure.value - 273.15) < 40 THEN '35-40'
-    ELSE '>=40'
-  END"
+abs_bin_case <- abs_bin_case_sql(cfg)
 
 rel_bin_case <- "
   CASE
@@ -85,7 +84,7 @@ rel_bin_case <- "
 # history (often 40+ years back from interview), spread fairly evenly across
 # that span for every country, not just big ones. So even with the exposure
 # join fixed to pure equality (see births_days/joined below), a single query
-# still asks DuckDB to hash the country's WHOLE T2M history (up to ~16,400
+# still asks DuckDB to hash the country's WHOLE exposure history (up to ~16,400
 # days x 3 stats) against ALL of that country's births at once. For most
 # countries that's fine, but for India (1.27M births, 1.4B exposure rows) it
 # ran 12h and spilled 700GB+ without finishing. Splitting eligible births into
@@ -97,7 +96,7 @@ rel_bin_case <- "
 batch_width_days <- 1095 # ~3 calendar years
 
 for (cc in sort(countries)) {
-  out_path <- file.path(out_dir, sprintf("br_dob_T2M_bins_%s.parquet", cc))
+  out_path <- file.path(out_dir, sprintf("br_dob_%s_bins_%s.parquet", var, cc))
 
   # A 0-byte file means a previous run's COPY started but was interrupted
   # (session teardown, OOM, etc.) before finishing - file.exists() alone
@@ -125,7 +124,7 @@ for (cc in sort(countries)) {
   spill_dir <- file.path(
     Sys.getenv("ERA5_SPILL_DIR"),
     "duckdb_spill",
-    "br_dob_t2m_bins",
+    sprintf("br_dob_%s_bins", tolower(var)),
     cc
   )
   dir.create(spill_dir, showWarnings = FALSE, recursive = TRUE)
@@ -136,14 +135,14 @@ for (cc in sort(countries)) {
 
   tryCatch(
     {
-      t2m_path <- file.path(
-        t2m_dir,
-        list.files(t2m_dir, pattern = sprintf("_%s\\.parquet$", cc))
+      exposure_path <- file.path(
+        exposure_dir,
+        list.files(exposure_dir, pattern = sprintf("_%s\\.parquet$", cc))
       )
-      clim_path <- file.path(climatology_dir, sprintf("T2M_climatology_%s.parquet", cc))
+      clim_path <- file.path(climatology_dir, sprintf("%s_climatology_%s.parquet", var, cc))
       has_climatology <- file.exists(clim_path) && file.size(clim_path) > 0
 
-      # climatology can lag behind era5_t2m coverage (e.g. not yet run for
+      # climatology can lag behind exposure table coverage (e.g. not yet run for
       # this country) - in that case every relative bin is simply absent
       # (rel_bin_case's c.p10 IS NULL branch), never a hard error.
       climatology_sql <- if (has_climatology) {
@@ -173,8 +172,10 @@ for (cc in sort(countries)) {
       }
       if (!has_climatology) {
         message(sprintf(
-          "    NOTE: no t2m_climatology for %s - relative bins will be empty (run 04_insert_t2m_climatology.R first)",
-          cc
+          "    NOTE: no %s_climatology for %s - relative bins will be empty (run 04_insert_climatology.R %s first)",
+          tolower(var),
+          cc,
+          tolower(var)
         ))
       }
 
@@ -206,7 +207,7 @@ for (cc in sort(countries)) {
            SELECT MIN(birth_date) AS min_bd, MAX(birth_date) AS max_bd, COUNT(*) AS n FROM eligible",
           br_path,
           psu_metadata_path,
-          t2m_path
+          exposure_path
         )
       )
 
@@ -320,8 +321,7 @@ for (cc in sort(countries)) {
                ),
                joined_f AS MATERIALIZED (SELECT * FROM joined WHERE week BETWEEN 1 AND 52),
                abs_bins(bin) AS (
-                 VALUES ('<0'), ('0-5'), ('5-10'), ('10-15'), ('15-20'),
-                        ('20-25'), ('25-30'), ('30-35'), ('35-40'), ('>=40')
+                 VALUES %s
                ),
                rel_bins(bin) AS (
                  VALUES ('p0-10'), ('p10-20'), ('p20-30'), ('p30-40'), ('p40-50'),
@@ -351,7 +351,7 @@ for (cc in sort(countries)) {
                )
                SELECT
                  ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.week,
-                 'T2M' AS variable, ps.stat, 'absolute' AS bin_type, ab.bin,
+                 '%s' AS variable, ps.stat, 'absolute' AS bin_type, ab.bin,
                  COALESCE(ac.n_days, 0) AS n_days
                FROM period_stat ps
                CROSS JOIN abs_bins ab
@@ -361,7 +361,7 @@ for (cc in sort(countries)) {
                UNION ALL
                SELECT
                  ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.week,
-                 'T2M' AS variable, ps.stat, 'relative' AS bin_type, rb.bin,
+                 '%s' AS variable, ps.stat, 'relative' AS bin_type, rb.bin,
                  COALESCE(rc.n_days, 0) AS n_days
                FROM period_stat_clim ps
                CROSS JOIN rel_bins rb
@@ -373,12 +373,15 @@ for (cc in sort(countries)) {
             psu_metadata_path,
             format(w_start),
             format(w_end),
-            t2m_path,
+            exposure_path,
             format(w_start),
             format(w_end),
             climatology_sql,
             abs_bin_case,
             rel_bin_case,
+            abs_bin_values_sql(cfg),
+            var,
+            var,
             batch_out
           )
         )
@@ -459,7 +462,7 @@ for (cc in sort(countries)) {
              (SELECT COUNT(*) FROM per_period WHERE bin_type = 'relative') AS n_relative_periods",
           file.path(br_dob_dir, sprintf("BR_%s.parquet", cc)),
           psu_metadata_path,
-          t2m_path,
+          exposure_path,
           out_path
         )
       )
