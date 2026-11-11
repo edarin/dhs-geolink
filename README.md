@@ -5,7 +5,7 @@ R package identifier: **dhsgeolink**.
 
 ## Aim
 
-Develop linkage between DHS clusters and ACLED, UPCD, ERA5, LGHAP (air pollutants), and UTCI data, Köppen-Geiger classification.
+Develop linkage between DHS clusters and ERA5, LGHAP (air pollutants), UTCI data, and Köppen-Geiger classification.
 
 ## Package structure
 
@@ -26,23 +26,30 @@ dhs-geolink/
 │   ├── 01_download/                  # see scripts/01_download/README.md
 │   │   ├── DHS.R                     # DHS survey metadata + GPS clusters (run first)
 │   │   ├── ECMWF.R                   # ERA5-Land temperature/precipitation, per grid point
-│   │   └── LGHAP.R                   # PM2.5/AOD, per country per month
+│   │   ├── LGHAP.R                   # PM2.5/AOD, per country per month
+│   │   └── KoppenGeiger.R            # Köppen-Geiger 1-km maps (figshare)
 │   ├── 02_build_master_parquet/      # see scripts/02_build_master_parquet/README.md
 │   │   ├── 01_write_dhs_parquet.R    # psu_metadata.parquet, survey_metadata.parquet
 │   │   ├── 02_insert_era5.R          # joins ECMWF.R output -> era5_t2m/, era5_tp/
-│   │   └── 03_insert_lghap.R         # joins LGHAP.R output -> lghap_pm25/, lghap_aod/
+│   │   ├── 03_insert_lghap.R         # joins LGHAP.R output -> lghap_pm25/, lghap_aod/
+│   │   └── 05_insert_koppen_geiger.R # classifies clusters -> koppenGeiger/, koppenGeiger_frac/
 │   └── 03_extract_summarise/         # see scripts/03_extract_summarise/README.md
 │       └── example_query_db.R        # dbplyr query examples against dhs_geolink_db
 ├── R/
 │   ├── setup.R                       # load_env(), connect_dhs_geolink_db(), zip helpers
 │   ├── daily_master_template.R       # buffer_psu(), extract_day()
 │   ├── ecmw_download.R               # ECMWF.R helpers
-│   └── lghap_download.R              # LGHAP.R helpers
+│   ├── lghap_download.R              # LGHAP.R helpers
+│   ├── url_download.R                # url_download(), figshare_files()
+│   ├── extract_categorical.R         # class fractions/majority of categorical rasters in buffers
+│   └── koppen_geiger.R               # Köppen-Geiger layers, legend, cluster classification
 └── dhs_geolink_db/                   # output parquet warehouse, under DATA_OUT_FOLDER
     ├── psu_metadata.parquet
     ├── survey_metadata.parquet
     ├── era5_t2m/, era5_tp/           # one parquet per DHS country code
-    └── lghap_pm25/, lghap_aod/       # one parquet per DHS country code
+    ├── lghap_pm25/, lghap_aod/       # one parquet per DHS country code
+    ├── koppenGeiger/, koppenGeiger_frac/  # one parquet per DHS country code
+    └── koppenGeiger_metadata.parquet
 ```
 
 ### `.env` convention
@@ -84,15 +91,64 @@ inventory below.
 | AOD | `lghap_aod` | unitless (optical depth) | 2000–2024 | [LGHAP (Zenodo, `ecnu_lghap` community)](https://zenodo.org/communities/ecnu_lghap) |
 | PM2.5 | `lghap_pm25` | µg/m³ | 2000–2021 | [LGHAP (Zenodo, `ecnu_lghap` community)](https://zenodo.org/communities/ecnu_lghap) |
 | UTCI | `era5_utci` | Kelvin (K) | 1980–2025 | [Thermal comfort indices derived from ERA5 (CDS)](https://cds.climate.copernicus.eu/datasets/derived-utci-historical) |
+| Köppen-Geiger class | `koppenGeiger`, `koppenGeiger_frac` | class code 1–30 (see `koppenGeiger_metadata`) | 1901–2020, 30-year periods | [Beck et al. 2023 (figshare)](https://doi.org/10.6084/m9.figshare.21789074) |
 
 **Temperature units:** T2M and UTCI are stored in Kelvin, as delivered by CDS. Subtract 273.15 to get °C
 (e.g. `value - 273.15`). This carries through to the derived tables:
-- `br_dob_t2m` / `br_mob_t2m`: `value` is in Kelvin (weekly/monthly mean of the daily stat).
-- `t2m_climatology`: `threshold_k` is in Kelvin.
-- `br_dob_t2m_bins` / `br_mob_t2m_bins`: `absolute` bin labels are in °C (values are converted
-  before binning); `relative` bins compare Kelvin values against Kelvin thresholds.
+- `br_dob_t2m` / `br_mob_t2m` / `br_dob_utci` / `br_mob_utci`: `value` is in Kelvin
+  (weekly/monthly mean of the daily stat).
+- `t2m_climatology` / `utci_climatology`: `threshold_k` is in Kelvin.
+- `br_{dob,mob}_t2m_bins` / `br_{dob,mob}_utci_bins`: `absolute` bin cutoffs are in °C (values are
+  converted before binning); `relative` bins compare Kelvin values against Kelvin thresholds.
 
-Köppen-Geiger classification, ACLED, and UPCD are planned (see Aim above).
+### Köppen-Geiger climate classification
+
+Static (non-daily) classification from the 1-km maps of
+[Beck et al. (2023), *Scientific Data* 10, 724](https://doi.org/10.1038/s41597-023-02549-6)
+([figshare](https://doi.org/10.6084/m9.figshare.21789074)), for the four historical 30-year
+periods (`1901_1930`, `1931_1960`, `1961_1990`, `1991_2020` which are based on ground observations; modelled future SSP periods can be added via
+`scenarios` in the two scripts). Classes are categorical, so instead of mean/min/max each cluster
+buffer (2 km urban / 10 km rural) gets:
+
+| Table | Grain | Key columns |
+| --- | --- | --- |
+| `koppenGeiger` | cluster x period | `kg_point` (class at the DHS coordinate), `kg_majority` (class covering most of the buffer's land), `kg_majority_frac`, `kg_n_classes`, `kg_valid_frac` (land share of the buffer), plus `*_class` codes such as `"Aw"` |
+| `koppenGeiger_frac` | cluster x period x class | `kg_code`, `kg_class`, `kg_class_frac` (share of the buffer's land area in that class) |
+| `koppenGeiger_metadata` | class | `kg_code` (1-30), `kg_class`, `kg_main` (A-E), `kg_main_name`, `kg_description`, `kg_colour` |
+
+`kg_point` is NA for clusters whose coordinate falls on water (coastal clusters), while
+`kg_majority` is still defined from the buffer's land. Join on `DHSID` + `file_source`; pick the
+period matching your analysis (e.g. `1991_2020` for recent surveys).
+
+**Imputation for clusters with no land in their buffer.** A few clusters sit on small islands
+or atolls that the 1-km land mask treats as sea, so their whole buffer is NA. Only for these,
+`kg_majority` is set to the class of the nearest land cell within 100 km, flagged by
+`kg_majority_source = "nearest_land"` (otherwise `"buffer"`) with the distance in
+`kg_nearest_land_km`; `kg_point`, `kg_majority_frac` and `koppenGeiger_frac` stay empty for
+them. On coastal DHS clusters, the class at a given distance matches the origin's class ~94% of
+the time at 5 km, ~87% at 25 km, ~81% at 50 km and ~67% at 100 km (main group A-E: 99%, 98%,
+96%, 91%), so filter on `kg_nearest_land_km` for a stricter rule. The list below is regenerated
+by [05_insert_koppen_geiger.R](scripts/02_build_master_parquet/05_insert_koppen_geiger.R):
+
+<!-- koppenGeiger_imputation:start -->
+_12 of 180164 clusters (0.007%) have no land in their buffer; 12 were imputed from the nearest land within 100 km, 0 have no land within that radius and stay NA._
+
+| DHSID | Survey | Nearest land (km) | 1901_1930 | 1931_1960 | 1961_1990 | 1991_2020 |
+| --- | --- | ---: | --- | --- | --- | --- |
+| IA202000058701 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
+| IA202000058703 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
+| IA202000058708 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
+| IA202000058713 | IA2020DHS | 58.0 | Aw | Aw | Aw | Aw |
+| IA202000058715 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
+| IA202000058720 | IA2020DHS | 31.4 | Aw | Aw | Aw | Aw |
+| IA202000058736 | IA2020DHS | 31.6 | Aw | Aw | Aw | Aw |
+| NG200800000773 | NG2008DHS | 10.5 | Am | Am | Am | Am |
+| PH200800000244 | PH2008DHS | 2.5 | Am | Am | Am | Am |
+| PH200800000455 | PH2008DHS | 2.6 | Am | Af | Am | Af |
+| PH200800000456 | PH2008DHS | 3.5 | Am | Af | Am | Af |
+| PH200800000647 | PH2008DHS | 3.4 | Af | Af | Af | Af |
+<!-- koppenGeiger_imputation:end -->
+
 
 ## DHS BR date-of-birth (DOB) coverage with GPS coordinates
 
@@ -167,6 +223,7 @@ The table below is generated directly from [br_dob_exposure_overview_table.md](b
 | AOD | 0 | 0 | 0 |
 | T2M | 41 | 64,265 | 3,515,804 |
 | TP | 41 | 64,265 | 3,515,804 |
+| UTCI | 41 | 64,994 | 3,545,068 |
 <!-- br_dob_exposure_overview_table:end -->
 
 ## Birth exposure linkage by month (`br_mob_<variable>`)
@@ -187,19 +244,28 @@ The table below is generated directly from [br_mob_exposure_overview_table.md](b
 | AOD | 0 | 0 | 0 |
 | T2M | 61 | 166,003 | 9,119,535 |
 | TP | 61 | 166,003 | 9,119,535 |
+| UTCI | 61 | 168,248 | 9,204,821 |
 <!-- br_mob_exposure_overview_table:end -->
 
-## Binned temperature exposure linkage (`br_dob_t2m_bins`, `br_mob_t2m_bins`)
+## Binned temperature exposure linkage (`br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`)
 
-For T2M only, [scripts/03_extract_summarise/insert_br_dob_t2m_bins.R](scripts/03_extract_summarise/insert_br_dob_t2m_bins.R)
-and [insert_br_mob_t2m_bins.R](scripts/03_extract_summarise/insert_br_mob_t2m_bins.R) are
+For T2M and UTCI, [scripts/03_extract_summarise/insert_br_dob_bins.R](scripts/03_extract_summarise/insert_br_dob_bins.R)
+and [insert_br_mob_bins.R](scripts/03_extract_summarise/insert_br_mob_bins.R) are
 companions to `insert_br_dob_exposure.R`/`insert_br_mob_exposure.R` above: instead of the mean of
 the daily stat per period, they count how many days in each weekly/monthly window fall into a
-temperature bin, per `stat` (mean/min/max). Two kinds of bin, distinguished by `bin_type`:
+temperature bin, per `stat` (mean/min/max). They run for one variable per call - T2M by default,
+or `Rscript insert_br_dob_bins.R utci` (run `04_insert_climatology.R utci` first). Per-variable
+settings (source table, absolute cutoffs, labels) live in [R/bin_config.R](R/bin_config.R). Two
+kinds of bin, distinguished by `bin_type`:
 
-- `absolute`: fixed 5°C-wide cutoffs (`<0`, `0-5`, `5-10`, ..., `35-40`, `>=40`).
+- `absolute`: fixed cutoffs in °C, lower-inclusive (a value on an edge goes to the bin above).
+  - T2M: 5°C-wide (`<0`, `0-5`, `5-10`, ..., `35-40`, `>=40`).
+  - UTCI: the thermal-stress categories - `extreme_cold` (< -40), `very_strong_cold` (-40 to -27),
+    `strong_cold` (-27 to -13), `moderate_cold` (-13 to 0), `slight_cold` (0 to 9),
+    `no_thermal_stress` (9 to 26), `moderate_heat` (26 to 32), `strong_heat` (32 to 38),
+    `very_strong_heat` (38 to 46), `extreme_heat` (> 46).
 - `relative`: decile bins (`p0-10`, `p10-20`, ..., `p90-100`) defined by each cluster's own
-  1980-2010 climatology (`t2m_climatology`, see
+  1980-2010 climatology (`t2m_climatology` / `utci_climatology`, see
   [scripts/03_extract_summarise/README.md](scripts/03_extract_summarise/README.md)) — a day is
   judged against the local normal for that cluster/stat. 
 
@@ -208,11 +274,11 @@ temperature bin, per `stat` (mean/min/max). Two kinds of bin, distinguished by `
   they are not stratified by month or day-of-year. 
 
 Output is long format, one row per `(birth, period, stat, bin_type, bin)`, in
-`dhs_geolink_db/br_dob_t2m_bins/` (`week` 1-52, matching `br_dob_t2m`) and
-`dhs_geolink_db/br_mob_t2m_bins/` (`month` 1-12, matching `br_mob_t2m`), with an `n_days` count
+`dhs_geolink_db/br_dob_<var>_bins/` (`week` 1-52, matching `br_dob_<var>`) and
+`dhs_geolink_db/br_mob_<var>_bins/` (`month` 1-12, matching `br_mob_<var>`), with an `n_days` count
 column. `n_days` is densified to 0, so every `(birth, period, stat)` has a
 complete set of bins to pivot on. Same eligibility rule as the mean-based tables: births whose full pre-birth window
-doesn't fit inside `era5_t2m`'s date coverage are dropped entirely.
+doesn't fit inside the source table's (`era5_t2m` / `era5_utci`) date coverage are dropped entirely.
 
 ## DHS GPS survey inventory
 
