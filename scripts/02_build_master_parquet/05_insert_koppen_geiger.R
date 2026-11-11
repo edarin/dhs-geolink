@@ -192,29 +192,34 @@ imputation_lines <- sprintf(
 )
 
 if (n_no_land > 0) {
-  wide <- no_land |>
-    group_by(DHSID, SurveyId) |>
-    mutate(nearest_km = max(kg_nearest_land_km)) |>
-    ungroup() |>
-    select(DHSID, SurveyId, nearest_km, layer, kg_majority_class) |>
-    pivot_wider(names_from = layer, values_from = kg_majority_class) |>
-    arrange(SurveyId, DHSID)
-  layer_cols <- setdiff(names(wide), c("DHSID", "SurveyId", "nearest_km"))
+  # One row per survey: its imputed DHSIDs and their distance to land, in the
+  # same order (distance is the max over periods - the land mask is shared).
+  by_survey <- no_land |>
+    summarise(
+      nearest_km = max(kg_nearest_land_km),
+      .by = c(SurveyId, DHSID)
+    ) |>
+    arrange(SurveyId, DHSID) |>
+    summarise(
+      n = n(),
+      dhsids = paste(DHSID, collapse = ", "),
+      km = paste(
+        ifelse(is.na(nearest_km), "-", sprintf("%.1f", nearest_km)),
+        collapse = ", "
+      ),
+      .by = SurveyId
+    )
   imputation_lines <- c(
     imputation_lines,
     "",
-    paste0(
-      "| DHSID | Survey | Nearest land (km) | ",
-      paste(layer_cols, collapse = " | "),
-      " |"
-    ),
-    paste0("| --- | --- | ---: |", strrep(" --- |", length(layer_cols))),
+    "| Survey | Clusters | DHSID | Nearest land (km) |",
+    "| --- | ---: | --- | --- |",
     sprintf(
-      "| %s | %s | %s | %s |",
-      wide$DHSID,
-      wide$SurveyId,
-      ifelse(is.na(wide$nearest_km), "-", sprintf("%.1f", wide$nearest_km)),
-      do.call(paste, c(wide[layer_cols], sep = " | "))
+      "| %s | %d | %s | %s |",
+      by_survey$SurveyId,
+      by_survey$n,
+      by_survey$dhsids,
+      by_survey$km
     )
   )
 }

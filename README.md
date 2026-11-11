@@ -131,22 +131,13 @@ the time at 5 km, ~87% at 25 km, ~81% at 50 km and ~67% at 100 km (main group A-
 by [05_insert_koppen_geiger.R](scripts/02_build_master_parquet/05_insert_koppen_geiger.R):
 
 <!-- koppenGeiger_imputation:start -->
-_12 of 180164 clusters (0.007%) have no land in their buffer; 12 were imputed from the nearest land within 100 km, 0 have no land within that radius and stay NA._
+_12 of 180164 clusters (0.007%) have no land in their buffer; 12 were imputed from the nearest land within 100 km, 0 have no land within that radius and stay NA. Last updated 2026-11-11._
 
-| DHSID | Survey | Nearest land (km) | 1901_1930 | 1931_1960 | 1961_1990 | 1991_2020 |
-| --- | --- | ---: | --- | --- | --- | --- |
-| IA202000058701 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
-| IA202000058703 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
-| IA202000058708 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
-| IA202000058713 | IA2020DHS | 58.0 | Aw | Aw | Aw | Aw |
-| IA202000058715 | IA2020DHS | 31.5 | Aw | Aw | Aw | Aw |
-| IA202000058720 | IA2020DHS | 31.4 | Aw | Aw | Aw | Aw |
-| IA202000058736 | IA2020DHS | 31.6 | Aw | Aw | Aw | Aw |
-| NG200800000773 | NG2008DHS | 10.5 | Am | Am | Am | Am |
-| PH200800000244 | PH2008DHS | 2.5 | Am | Am | Am | Am |
-| PH200800000455 | PH2008DHS | 2.6 | Am | Af | Am | Af |
-| PH200800000456 | PH2008DHS | 3.5 | Am | Af | Am | Af |
-| PH200800000647 | PH2008DHS | 3.4 | Af | Af | Af | Af |
+| Survey | Clusters | DHSID | Nearest land (km) |
+| --- | ---: | --- | --- |
+| IA2020DHS | 7 | IA202000058701, IA202000058703, IA202000058708, IA202000058713, IA202000058715, IA202000058720, IA202000058736 | 31.5, 31.5, 31.5, 58.0, 31.5, 31.4, 31.6 |
+| NG2008DHS | 1 | NG200800000773 | 10.5 |
+| PH2008DHS | 4 | PH200800000244, PH200800000455, PH200800000456, PH200800000647 | 2.5, 2.6, 3.5, 3.4 |
 <!-- koppenGeiger_imputation:end -->
 
 
