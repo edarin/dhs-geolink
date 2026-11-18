@@ -31,7 +31,7 @@ var <- bin_variable_from_args()
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 source_dir <- file.path(db_base, bin_variables[[var]]$source)
-out_dir <- file.path(db_base, sprintf("%s_climatology", tolower(var)))
+out_dir <- file.path(db_base, sprintf("psu_%s_climatology", tolower(var)))
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
 countries <- gsub(

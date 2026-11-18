@@ -179,7 +179,7 @@ for (survid in dat_br$SurveyId) {
   br_subset[[survid]] <- dat_subset
 }
 
-# Write per-country BR parquet files to dhs_geolink_db/dhs_br. haven_labelled
+# Write per-country BR parquet files to dhs_geolink_db/br_dhs. haven_labelled
 # columns (from the underlying .dta files) are zapped to plain integers first
 # since arrow can't round-trip the labelled class, and rbindlist() would
 # otherwise error on the class mismatches between surveys that have a
@@ -198,7 +198,7 @@ br_all <- rbindlist(
 setnames(br_all, "v001", "DHSCLUST")
 
 # DHS_CountryCode is the 2-letter code used to name per-country files
-# throughout dhs_geolink_db (e.g. era5_t2m/T2M_<CC>.parquet); join it in from
+# throughout dhs_geolink_db (e.g. psu_era5_t2m/T2M_<CC>.parquet); join it in from
 # the survey metadata written by DHS_gps.R rather than assuming SurveyId's
 # first two letters always match it.
 survey_cc <- unique(as.data.table(read.csv(
@@ -311,12 +311,12 @@ for (survid in unique(br_all[DHS_CountryCode == "NP", SurveyId])) {
 dhs_br_dir <- file.path(
   Sys.getenv("DATA_OUT_FOLDER"),
   "dhs_geolink_db",
-  "dhs_br"
+  "br_dhs"
 )
 dhs_br_dob_dir <- file.path(
   Sys.getenv("DATA_OUT_FOLDER"),
   "dhs_geolink_db",
-  "dhs_br_dob"
+  "br_dhs_dob"
 )
 dir.create(dhs_br_dir, showWarnings = FALSE, recursive = TRUE)
 dir.create(dhs_br_dob_dir, showWarnings = FALSE, recursive = TRUE)
@@ -390,12 +390,12 @@ if (
 dhs_br_dir <- file.path(
   Sys.getenv("DATA_OUT_FOLDER"),
   "dhs_geolink_db",
-  "dhs_br"
+  "br_dhs"
 )
 dhs_br_dob_dir <- file.path(
   Sys.getenv("DATA_OUT_FOLDER"),
   "dhs_geolink_db",
-  "dhs_br_dob"
+  "br_dhs_dob"
 )
 dir.create(dhs_br_dir, showWarnings = FALSE, recursive = TRUE)
 dir.create(dhs_br_dob_dir, showWarnings = FALSE, recursive = TRUE)

@@ -69,8 +69,8 @@ file_prefix <- dataset_config$file_prefix
 master_prefix <- dataset_config$master_prefix
 name_digits <- dataset_config$name_digits
 
-# Per-variable output subfolder name, e.g. "era5_t2m" / "era5_tp" / "era5_utci".
-variable_subfolder <- function(var) sprintf("%s_%s", master_prefix, var)
+# Per-variable output subfolder name, e.g. "psu_era5_t2m" / "psu_era5_tp" / "psu_era5_utci".
+variable_subfolder <- function(var) sprintf("psu_%s_%s", master_prefix, var)
 
 # Per-variable SQL fragments for the DuckDB batch queries below, built once
 # since `variables` is fixed for the whole run. `variable`/`stat` are pulled

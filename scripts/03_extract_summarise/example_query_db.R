@@ -3,7 +3,7 @@
 # dhs_geolink_db is a folder of parquet files (built by scripts in
 # 02_build_master_parquet/), not a live database server. duckdb can query
 # those parquet files directly, including gridded exposure tables that are
-# stored as one file per country (e.g. era5_t2m/<Country>.parquet). Each
+# stored as one file per country (e.g. psu_era5_t2m/<Country>.parquet). Each
 # view is exposed as a lazy dplyr tbl via dbplyr, so it can be queried with
 # ordinary dplyr verbs instead of hand-written SQL.
 #
@@ -90,7 +90,7 @@ psu_metadata |>
 country <- "Albania"
 
 
-era5_t2m <- tbl(con, "era5_t2m")
+era5_t2m <- tbl(con, "psu_era5_t2m")
 
 
 era5_t2m |>
@@ -105,8 +105,8 @@ era5_t2m |>
 
 # ── 4. Combine temperature and precipitation for one cluster ───────────────
 
-if (all(c("era5_t2m", "era5_tp") %in% available)) {
-  era5_tp <- tbl(con, "era5_tp")
+if (all(c("psu_era5_t2m", "psu_era5_tp") %in% available)) {
+  era5_tp <- tbl(con, "psu_era5_tp")
 
   t2m_mean <- era5_t2m |>
     filter(stat == "mean") |>
@@ -129,8 +129,8 @@ if (all(c("era5_t2m", "era5_tp") %in% available)) {
 # ── 5. PM2.5 summary for one country's clusters ─────────────────────────────
 #      joining lghap_pm25 to psu_metadata on DHSID ──────────────────────────
 
-if ("lghap_pm25" %in% available) {
-  lghap_pm25 <- tbl(con, "lghap_pm25")
+if ("psu_lghap_pm25" %in% available) {
+  lghap_pm25 <- tbl(con, "psu_lghap_pm25")
 
   lghap_pm25 |>
     # mutate(year = year(as.Date(date))) |>
@@ -144,8 +144,8 @@ if ("lghap_pm25" %in% available) {
 # ── 6. AOD summary for one country's clusters ───────────────────────────────
 #      joining lghap_aod to psu_metadata on DHSID ───────────────────────────
 
-if ("lghap_aod" %in% available) {
-  lghap_aod <- tbl(con, "lghap_aod")
+if ("psu_lghap_aod" %in% available) {
+  lghap_aod <- tbl(con, "psu_lghap_aod")
 
   lghap_aod |>
     mutate(year = year(as.Date(date))) |>
@@ -158,7 +158,7 @@ if ("lghap_aod" %in% available) {
 
 # ── 7. Combine PM2.5 and AOD for one cluster ────────────────────────────────
 
-if (all(c("lghap_pm25", "lghap_aod") %in% available)) {
+if (all(c("psu_lghap_pm25", "psu_lghap_aod") %in% available)) {
   pm25_mean <- lghap_pm25 |>
     filter(stat == "mean") |>
     select(DHSID, date, mean_pm25 = value)
@@ -181,7 +181,7 @@ if (all(c("lghap_pm25", "lghap_aod") %in% available)) {
 #      br_dob_pm25 is already long (one row per birth x week x stat) - no
 #      join needed to see it, but note it only covers births with an exact
 #      Century Day Code of birth (b18), i.e. the countries/surveys listed in
-#      dhs_br_dob (see scripts/01_download/DHS_br.R and
+#      br_dhs_dob (see scripts/01_download/DHS_br.R and
 #      scripts/03_extract_summarise/insert_br_dob_exposure.R) ────────────────
 
 if ("br_dob_pm25" %in% available) {
@@ -255,8 +255,8 @@ if (all(c("br_dob_pm25", "br_dob_t2m") %in% available)) {
 #       (join key: SurveyId, caseid, bord) - e.g. mean PM2.5 in the week
 #       right before birth (week 1) by child's sex (b4: 1 = male, 2 = female)
 
-if (all(c("br_dob_pm25", "br_dob") %in% available)) {
-  br_dob <- tbl(con, "br_dob")
+if (all(c("br_dob_pm25", "br_dhs_dob") %in% available)) {
+  br_dob <- tbl(con, "br_dhs_dob")
 
   br_dob_pm25 |>
     filter(stat == "mean", week == 1) |>
@@ -275,8 +275,8 @@ if (all(c("br_dob_pm25", "br_dob") %in% available)) {
 #       (join key: DHSID, file_source) - kg_majority is the class covering
 #       most of the buffer's land; join the legend for names/colours
 
-if (all(c("koppenGeiger", "koppenGeiger_metadata") %in% available)) {
-  tbl(con, "koppenGeiger") |>
+if (all(c("psu_koppenGeiger", "koppenGeiger_metadata") %in% available)) {
+  tbl(con, "psu_koppenGeiger") |>
     filter(period == "1991_2020") |>
     inner_join(
       tbl(con, "psu_metadata") |> select(DHSID, file_source, SurveyId),

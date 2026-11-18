@@ -17,7 +17,7 @@
 #' >46 extreme heat.
 bin_variables <- list(
   T2M = list(
-    source = "era5_t2m",
+    source = "psu_era5_t2m",
     abs_breaks_c = seq(0, 40, by = 5),
     abs_labels = c(
       "<0", "0-5", "5-10", "10-15", "15-20",
@@ -25,7 +25,7 @@ bin_variables <- list(
     )
   ),
   UTCI = list(
-    source = "era5_utci",
+    source = "psu_era5_utci",
     abs_breaks_c = c(-40, -27, -13, 0, 9, 26, 32, 38, 46),
     abs_labels = c(
       "extreme_cold", "very_strong_cold", "strong_cold", "moderate_cold",

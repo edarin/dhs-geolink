@@ -2,12 +2,12 @@ message(sprintf("START %s", Sys.time()))
 source(here::here("R/setup.R"))
 load_env()
 
-# Links every birth in dhs_br_dob (the subset of BR records with an exact
+# Links every birth in br_dhs_dob (the subset of BR records with an exact
 # Century Day Code of birth, b18) to its cluster's exposure history in one of
 # the long-format dhs_geolink_db tables (lghap_pm25, lghap_aod, era5_t2m,
 # era5_tp, ...) and collapses the 364 days before birth into 52 weekly stats.
 #
-# Only countries in dhs_br_dob are processed for a given variable - those are
+# Only countries in br_dhs_dob are processed for a given variable - those are
 # exactly the surveys where b18 is populated (see scripts/01_download/DHS_br.R)
 # intersected with whatever countries that exposure table covers.
 #
@@ -26,20 +26,20 @@ load_env()
 # history (one row per child), but (SurveyId, caseid, bord) is.
 
 # Variable -> source folder under dhs_geolink_db. Add an entry here to link
-# dhs_br_dob against another long-format exposure table.
+# br_dhs_dob against another long-format exposure table.
 exposure_sources <- list(
-  PM25 = "lghap_pm25",
-  AOD = "lghap_aod",
-  T2M = "era5_t2m",
-  TP = "era5_tp",
-  UTCI = "era5_utci"
+  PM25 = "psu_lghap_pm25",
+  AOD = "psu_lghap_aod",
+  T2M = "psu_era5_t2m",
+  TP = "psu_era5_tp",
+  UTCI = "psu_era5_utci"
 )
 
 # Which variables to process this run.
 vars_to_process <- c("PM25", "T2M", "TP", "UTCI")
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
-br_dob_dir <- file.path(db_base, "dhs_br_dob")
+br_dob_dir <- file.path(db_base, "br_dhs_dob")
 psu_metadata_path <- file.path(db_base, "psu_metadata.parquet")
 
 dob_countries <- gsub(
@@ -62,7 +62,7 @@ link_birth_exposure <- function(var) {
     )
   )
   message(sprintf(
-    "%s: linking %d countries (dhs_br_dob x %s)",
+    "%s: linking %d countries (br_dhs_dob x %s)",
     var,
     length(countries),
     exposure_sources[[var]]

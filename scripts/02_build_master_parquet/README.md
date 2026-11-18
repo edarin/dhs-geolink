@@ -7,10 +7,10 @@ Builds `dhs_geolink_db`, the parquet warehouse queried in
    `survey_metadata.parquet` from the cleaned DHS GPS/survey files.
 2. **02_insert_era5.R** — joins the per-gridpoint ERA5-Land timeseries downloaded by
    [`scripts/01_download/ECMWF.R`](../01_download/ECMWF.R) to DHS clusters and writes
-   `era5_t2m/T2M_<CC>.parquet` and `era5_tp/TP_<CC>.parquet` (daily mean/min/max per cluster).
+   `psu_era5_t2m/T2M_<CC>.parquet` and `psu_era5_tp/TP_<CC>.parquet` (daily mean/min/max per cluster).
 3. **03_insert_lghap.R** — concatenates the monthly per-country files produced by
    [`scripts/01_download/LGHAP.R`](../01_download/LGHAP.R) into
-   `lghap_pm25/PM25_<CC>.parquet` and `lghap_aod/AOD_<CC>.parquet`.
+   `psu_lghap_pm25/PM25_<CC>.parquet` and `psu_lghap_aod/AOD_<CC>.parquet`.
 4. **04_insert_climatology.R** — for one variable (T2M by default, or
    `Rscript 04_insert_climatology.R utci`; see [`R/bin_config.R`](../../R/bin_config.R)) reads
    `era5_<var>/<VAR>_<CC>.parquet` (must already exist, from step 2) and writes
@@ -24,7 +24,7 @@ Builds `dhs_geolink_db`, the parquet warehouse queried in
    Köppen-Geiger maps from [`scripts/01_download/KoppenGeiger.R`](../01_download/KoppenGeiger.R).
    Being a static categorical raster, it is extracted here directly (no per-date staging): per
    cluster buffer and period, the class at the point, the majority class, and every class's land
-   area share. Writes `koppenGeiger/KG_<CC>.parquet`, `koppenGeiger_frac/KG_FRAC_<CC>.parquet`
+   area share. Writes `psu_koppenGeiger/KG_<CC>.parquet`, `psu_koppenGeiger_frac/KG_FRAC_<CC>.parquet`
    and `koppenGeiger_metadata.parquet`. Pass country codes to rebuild only those
    (`Rscript 05_insert_koppen_geiger.R AL,NG`); set `overwrite <- TRUE` after adding clusters.
    The extraction logic is generic for any categorical raster

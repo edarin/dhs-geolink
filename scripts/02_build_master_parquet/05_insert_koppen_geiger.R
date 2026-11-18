@@ -19,9 +19,9 @@ load_env()
 # (kg_valid_frac = share of the buffer that is land).
 #
 # Output, under DATA_OUT_FOLDER/dhs_geolink_db/:
-#   koppenGeiger/KG_<CC>.parquet            one row per cluster x period
-#   koppenGeiger_frac/KG_FRAC_<CC>.parquet  one row per cluster x period x class
-#   koppenGeiger_metadata.parquet             class code -> name/colour lookup
+#   psu_koppenGeiger/KG_<CC>.parquet            one row per cluster x period
+#   psu_koppenGeiger_frac/KG_FRAC_<CC>.parquet  one row per cluster x period x class
+#   psu_koppenGeiger_metadata.parquet             class code -> name/colour lookup
 #
 # Resumable: countries whose two output files already exist are skipped
 # (set overwrite = TRUE to rebuild, e.g. after adding clusters or periods).
@@ -47,8 +47,8 @@ countries_filter <- if (length(cli_args) >= 1) {
 kg_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "Koppen-Geiger")
 exdir <- file.path(kg_dir, "extracted")
 db_dir <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
-out_dir <- file.path(db_dir, "koppenGeiger")
-frac_dir <- file.path(db_dir, "koppenGeiger_frac")
+out_dir <- file.path(db_dir, "psu_koppenGeiger")
+frac_dir <- file.path(db_dir, "psu_koppenGeiger_frac")
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 dir.create(frac_dir, showWarnings = FALSE, recursive = TRUE)
 

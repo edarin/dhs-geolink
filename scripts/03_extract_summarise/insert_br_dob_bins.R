@@ -32,12 +32,12 @@ load_env()
 # entirely.
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
-br_dob_dir <- file.path(db_base, "dhs_br_dob")
+br_dob_dir <- file.path(db_base, "br_dhs_dob")
 psu_metadata_path <- file.path(db_base, "psu_metadata.parquet")
 var <- bin_variable_from_args()
 cfg <- bin_variables[[var]]
 exposure_dir <- file.path(db_base, cfg$source)
-climatology_dir <- file.path(db_base, sprintf("%s_climatology", tolower(var)))
+climatology_dir <- file.path(db_base, sprintf("psu_%s_climatology", tolower(var)))
 out_dir <- file.path(db_base, sprintf("br_dob_%s_bins", tolower(var)))
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
@@ -52,7 +52,7 @@ countries <- intersect(
   gsub(sprintf("^%s_|\\.parquet$", var), "", list.files(exposure_dir, pattern = "\\.parquet$"))
 )
 message(sprintf(
-  "%s bins (dob/weekly): linking %d countries (dhs_br_dob x %s x %s_climatology)",
+  "%s bins (dob/weekly): linking %d countries (br_dhs_dob x %s x psu_%s_climatology)",
   var,
   length(countries),
   cfg$source,

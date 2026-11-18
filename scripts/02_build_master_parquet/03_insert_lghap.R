@@ -63,7 +63,7 @@ lghap_vars <- sub(
 
 for (var in lghap_vars) {
   monthly_dir <- file.path(monthly_base, paste0("lghap_", var))
-  out_dir <- file.path(out_base, paste0("lghap_", tolower(var)))
+  out_dir <- file.path(out_base, paste0("psu_lghap_", tolower(var)))
   dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
   monthly_files <- list.files(

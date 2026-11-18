@@ -2,16 +2,16 @@ message(sprintf("START %s", Sys.time()))
 source(here::here("R/setup.R"))
 load_env()
 
-# Links every birth in dhs_br (b3, the Century Month Code of birth - present
+# Links every birth in br_dhs (b3, the Century Month Code of birth - present
 # for essentially all BR records, unlike b18 which only exists for the
-# subset in dhs_br_dob) to its cluster's exposure history in one of the
+# subset in br_dhs_dob) to its cluster's exposure history in one of the
 # long-format dhs_geolink_db tables (lghap_pm25, lghap_aod, era5_t2m,
 # era5_tp, ...) and collapses the 12 calendar months before the birth month
 # into 12 monthly stats.
 #
-# All countries in dhs_br are processed for a given variable, intersected
+# All countries in br_dhs are processed for a given variable, intersected
 # with whatever countries that exposure table covers (b3 has no missingness
-# in dhs_br - see scripts/01_download/DHS_br.R).
+# in br_dhs - see scripts/01_download/DHS_br.R).
 #
 # Per birth:
 #   birth_month_date = first day of the Gregorian month encoded by b3
@@ -29,20 +29,20 @@ load_env()
 # history (one row per child), but (SurveyId, caseid, bord) is.
 
 # Variable -> source folder under dhs_geolink_db. Add an entry here to link
-# dhs_br against another long-format exposure table.
+# br_dhs against another long-format exposure table.
 exposure_sources <- list(
-  PM25 = "lghap_pm25",
-  AOD = "lghap_aod",
-  T2M = "era5_t2m",
-  TP = "era5_tp",
-  UTCI = "era5_utci"
+  PM25 = "psu_lghap_pm25",
+  AOD = "psu_lghap_aod",
+  T2M = "psu_era5_t2m",
+  TP = "psu_era5_tp",
+  UTCI = "psu_era5_utci"
 )
 
 # Which variables to process this run.
 vars_to_process <- c("PM25", "T2M", "TP", "UTCI")
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
-br_dir <- file.path(db_base, "dhs_br")
+br_dir <- file.path(db_base, "br_dhs")
 psu_metadata_path <- file.path(db_base, "psu_metadata.parquet")
 
 mob_countries <- gsub(
@@ -65,7 +65,7 @@ link_birth_month_exposure <- function(var) {
     )
   )
   message(sprintf(
-    "%s: linking %d countries (dhs_br x %s)",
+    "%s: linking %d countries (br_dhs x %s)",
     var,
     length(countries),
     exposure_sources[[var]]
