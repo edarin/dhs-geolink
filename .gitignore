@@ -28,8 +28,6 @@ vignettes/*.pdf
 # R Environment Variables
 .Renviron
 .env
-# pkgdown site
-docs/
 # translation temp files
 po/*~
 # RStudio Connect folder
@@ -42,3 +40,4 @@ rdhs.json
 
 # Logs
 /logs/*
+**/*.quarto_ipynb
