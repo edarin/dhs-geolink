@@ -1,9 +1,13 @@
 # dhs_geolink
 
-Project name: **dhs_geolink**.  
+Project name: **dhs_geolink**.\
 R package identifier: **dhsgeolink**.
 
-_Last updated 2026-11-18_
+*Last updated 2026-12-03*
+
+**Project page for data users: <https://edarin.github.io/dhs-geolink/>**. It gives an overview of the database, its coverage and how to access it.
+
+Developed within SEXRATIO, an ERC Consolidator Grant project.
 
 ## Aim
 
@@ -18,10 +22,9 @@ Develop linkage between DHS clusters and ERA5, LGHAP (air pollutants), UTCI data
 
 ## Workflow structure
 
-Three script layers aligned to the workflow: download source data, build it into the
-`dhs_geolink_db` parquet warehouse, then extract/summarise from that warehouse.
+Three script layers aligned to the workflow: download source data, build it into the `dhs_geolink_db` parquet warehouse, then extract/summarise from that warehouse.
 
-```text
+``` text
 dhs-geolink/
 ├── .env.example
 ├── scripts/
@@ -56,53 +59,24 @@ dhs-geolink/
 
 ### `.env` convention
 
-- Set `DATA_IN_FOLDER` (raw downloads/staging) and `DATA_OUT_FOLDER` (parquet warehouse root),
-  see `.env.example`. For researchers having access to NDPH network, set up `DATA_OUT_FOLDER` as `K:\SEXRATIO\data\out`, drive that you should have mounted first to your Windows session.
-- `02_build_master_parquet/` writes one parquet per DHS country code under
-  `DATA_OUT_FOLDER/dhs_geolink_db/<table>/<VAR>_<CC>.parquet`.
-- `03_extract_summarise/` reads only from `DATA_OUT_FOLDER/dhs_geolink_db` via
-  `connect_dhs_geolink_db()` (R/setup.R), which registers each table as a duckdb/dbplyr view.
+- Set `DATA_IN_FOLDER` (raw downloads/staging) and `DATA_OUT_FOLDER` (parquet warehouse root), see `.env.example`. For researchers having access to NDPH network, set up `DATA_OUT_FOLDER` as `K:\SEXRATIO\data\out`, drive that you should have mounted first to your Windows session.
+- `02_build_master_parquet/` writes one parquet per DHS country code under `DATA_OUT_FOLDER/dhs_geolink_db/<table>/<VAR>_<CC>.parquet`.
+- `03_extract_summarise/` reads only from `DATA_OUT_FOLDER/dhs_geolink_db` via `connect_dhs_geolink_db()` (R/setup.R), which registers each table as a duckdb/dbplyr view.
 
 ## Database: `dhs_geolink_db`
 
-`dhs_geolink_db` is a folder of parquet files. duckdb queries the
-files directly, and `connect_dhs_geolink_db()` (R/setup.R) registers each one as a SQL view so it
-can be queried with dbplyr (see
-[example_query_db.R](scripts/03_extract_summarise/example_query_db.R)).
+`dhs_geolink_db` is a folder of parquet files. duckdb queries the files directly, and `connect_dhs_geolink_db()` (R/setup.R) registers each one as a SQL view so it can be queried with dbplyr (see [example_query_db.R](scripts/03_extract_summarise/example_query_db.R)).
 
-**Three kinds of tables:**
-- DHS metadata: `psu_metadata`: one row per DHS cluster (join key: `DHSID` + `SurveyId`). Has cluster
-  coordinates, urban/rural classification, and admin codes. `survey_metadata`: one row per DHS survey (join key: `SurveyId`).
-- Cluster-level exposure tables (`psu_era5_t2m`, `psu_era5_tp`, `psu_era5_utci`, `psu_lghap_pm25`,
-  `psu_lghap_aod`): long format, one row per cluster x day x stat (`mean`/`min`/`max`), joined to
-  clusters on `DHSID`. Each is stored as one parquet file per DHS country code (e.g.
-  `psu_era5_t2m/T2M_AL.parquet`). Alongside them sit the static/derived cluster tables
-  `psu_koppenGeiger`, `psu_koppenGeiger_frac` (Köppen-Geiger class, see below) and
-  `psu_t2m_climatology`, `psu_utci_climatology` (1980-2010 decile thresholds per cluster x stat).
-- Birth-level exposure tables, one row per birth (`SurveyId` + `caseid` + `bord`, plus `DHSID`)
-  x pre-birth period x stat, stored as one parquet file per DHS country code:
-  - `br_dob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 52 weekly means before the exact date of birth
-    (`b18`), for births in `br_dhs_dob` only. See
-    [Birth exposure linkage by week](#birth-exposure-linkage-by-week-br_dob_variable).
-  - `br_mob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 12 monthly means before the month of birth
-    (`b3`), for all births in `br_dhs`. See
-    [Birth exposure linkage by month](#birth-exposure-linkage-by-month-br_mob_variable).
-  - `br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`: number of days per week/month falling in
-    each absolute or relative temperature bin. See
-    [Binned temperature exposure linkage](#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins).
+**Three kinds of tables:** - DHS metadata: `psu_metadata`: one row per DHS cluster (join key: `DHSID` + `SurveyId`). Has cluster coordinates, urban/rural classification, and admin codes. `survey_metadata`: one row per DHS survey (join key: `SurveyId`). - Cluster-level exposure tables (`psu_era5_t2m`, `psu_era5_tp`, `psu_era5_utci`, `psu_lghap_pm25`, `psu_lghap_aod`): long format, one row per cluster x day x stat (`mean`/`min`/`max`), joined to clusters on `DHSID`. Each is stored as one parquet file per DHS country code (e.g. `psu_era5_t2m/T2M_AL.parquet`). Alongside them sit the static/derived cluster tables `psu_koppenGeiger`, `psu_koppenGeiger_frac` (Köppen-Geiger class, see below) and `psu_t2m_climatology`, `psu_utci_climatology` (1980-2010 decile thresholds per cluster x stat). - Birth-level exposure tables, one row per birth (`SurveyId` + `caseid` + `bord`, plus `DHSID`) x pre-birth period x stat, stored as one parquet file per DHS country code: - `br_dob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 52 weekly means before the exact date of birth (`b18`), for births in `br_dhs_dob` only. See [Birth exposure linkage by week](#birth-exposure-linkage-by-week-br_dob_variable). - `br_mob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 12 monthly means before the month of birth (`b3`), for all births in `br_dhs`. See [Birth exposure linkage by month](#birth-exposure-linkage-by-month-br_mob_variable). - `br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`: number of days per week/month falling in each absolute or relative temperature bin. See [Binned temperature exposure linkage](#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins).
 
 ## Cluster-level exposure tables (`psu_<variable>`)
 
-**How a cluster's exposure value is computed:** every DHS cluster is buffered (2 km for urban,
-10 km for rural, mirroring DHS's own displacement radius) and the raw raster/timeseries values that intersect the buffer are aggregated to a daily mean/min/max per cluster, weighted by area of overlap. That per-cluster-per-day aggregation is done in
-`scripts/01_download/`; `scripts/02_build_master_parquet/` only joins/concatenates the results
-into the tables above.
+**How a cluster's exposure value is computed:** every DHS cluster is buffered (2 km for urban, 10 km for rural, mirroring DHS's own displacement radius) and the raw raster/timeseries values that intersect the buffer are aggregated to a daily mean/min/max per cluster, weighted by area of overlap. That per-cluster-per-day aggregation is done in `scripts/01_download/`; `scripts/02_build_master_parquet/` only joins/concatenates the results into the tables above.
 
-**Variables processed:** T2M, TP, UTCI, AOD and PM2.5, and Köppen-Geiger class are built for all 62 DHS countries in the
-inventory below.
+**Variables processed:** T2M, TP, UTCI, AOD and PM2.5, and Köppen-Geiger class are built for all 62 DHS countries in the inventory below.
 
 | Variable | Table | Unit | Date range | Source |
-| --- | --- | --- | --- | --- |
+|---------------|---------------|---------------|---------------|---------------|
 | 2m temperature | `psu_era5_t2m` | Kelvin (K) | 1980–2025 | [ERA5-Land timeseries (CDS)](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land-timeseries) |
 | Total precipitation | `psu_era5_tp` | metres/hour (m) | 1980–2025 | [ERA5-Land timeseries (CDS)](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land-timeseries) |
 | AOD | `psu_lghap_aod` | unitless (optical depth) | 2000–2024 | [LGHAP (Zenodo, `ecnu_lghap` community)](https://zenodo.org/communities/ecnu_lghap) |
@@ -110,66 +84,70 @@ inventory below.
 | UTCI | `psu_era5_utci` | Kelvin (K) | 1980–2025 | [Thermal comfort indices derived from ERA5 (CDS)](https://cds.climate.copernicus.eu/datasets/derived-utci-historical) |
 | Köppen-Geiger class | `psu_koppenGeiger`, `psu_koppenGeiger_frac` | class code 1–30 (see `koppenGeiger_metadata`) | 1901–2020, 30-year periods | [Beck et al. 2023 (figshare)](https://doi.org/10.6084/m9.figshare.21789074) |
 
-**Temperature units:** T2M and UTCI are stored in Kelvin, as delivered by CDS. Subtract 273.15 to get °C
-(e.g. `value - 273.15`). This carries through to the derived tables:
-- `br_dob_t2m` / `br_mob_t2m` / `br_dob_utci` / `br_mob_utci`: `value` is in Kelvin
-  (weekly/monthly mean of the daily stat).
-- `psu_t2m_climatology` / `psu_utci_climatology`: `threshold_k` is in Kelvin.
-- `br_{dob,mob}_t2m_bins` / `br_{dob,mob}_utci_bins`: `absolute` bin cutoffs are in °C (values are
-  converted before binning); `relative` bins compare Kelvin values against Kelvin thresholds.
+**Temperature units:** T2M and UTCI are stored in Kelvin, as delivered by CDS. Subtract 273.15 to get °C (e.g. `value - 273.15`). This carries through to the derived tables: - `br_dob_t2m` / `br_mob_t2m` / `br_dob_utci` / `br_mob_utci`: `value` is in Kelvin (weekly/monthly mean of the daily stat). - `psu_t2m_climatology` / `psu_utci_climatology`: `threshold_k` is in Kelvin. - `br_{dob,mob}_t2m_bins` / `br_{dob,mob}_utci_bins`: `absolute` bin cutoffs are in °C (values are converted before binning); `relative` bins compare Kelvin values against Kelvin thresholds.
+
+### Missing exposure values
+
+#### ERA5
+
+The CDS point timeseries are not complete, and missing values come up in two ways. Both are handled in [ECMWF.R](scripts/01_download/ECMWF.R) (check step) and [02_insert_era5.R](scripts/02_build_master_parquet/02_insert_era5.R).
+
+**1. Grid points with no data at all (ERA5-Land T2M/TP).** ERA5-Land is a land-only product, so grid points that fall on sea or large lakes come back entirely blank. The check step flags them and they are removed from the cluster-to-gridpoint map. The remaining grid points' weights are rescaled to sum to 1: - 11,081 of 180,164 clusters lost some grid points but kept at least one. Their values come from the land part of the buffer only. - 2,436 clusters (141 surveys, 39 countries) lost all their grid points and are absent from every T2M/TP-derived table. These are mostly coastal or island clusters. 
+
+**2. Blank hours within otherwise valid grid points (mainly UTCI).** Two causes were reported on the ECMWF forum ([Blank data point](https://forum.ecmwf.int/t/blank-data-point/15461)): - 1988-09-30 is blank for every grid point. The underlying global NetCDF is complete; the gap came from the CDS conversion to Zarr. - Short blank stretches (1-57 hours) where UTCI is outside its validity range. The UTCI polynomial is only fitted for 10 m wind of 0.5-17 m/s, and the CDS product leaves hours outside it blank. These hours line up with tropical cyclones (e.g. Madagascar, January-March) and also recur at some high-altitude points.
+
+Each cluster-hour is the weighted mean over the grid points that have a value that hour, with weights rescaled to sum to 1, so a single blank grid point does not pull the cluster value towards 0 K. A day with no data at all is kept with `value = NULL`.
+
+In the final tables, T2M and TP have no `NULL` values. UTCI has 542,292 `NULL` cluster-day-stat values (0.006%), about one per cluster. In most countries the only blank day is 1988-09-30; a few countries (e.g. PH, CO) also have a handful of cyclone-related days, each affecting a small group of clusters. 
+
+#### LGHAP
+
+- **472 of 180,164 clusters have no LGHAP cells with data in their buffer**, for both PM2.5 and AOD. 
+- **PM2.5 only:** 13 of these clusters (Philippines) have a value on 1-2 days out of 8,036, and are otherwise empty. AOD has no such partial clusters.
+
+In total, PM2.5 has 11.4M `NULL` values (0.26% of rows) and AOD 12.9M (0.26%), all in these clusters (mean, min and max are `NULL` on the same cluster-days).
+
+#### Downstream
+
+- **Birth linkage tables (`br_dob_*`, `br_mob_*`, `*_bins`).** These drop `NULL` days. A week or month's value is therefore the mean over the days that do have data (e.g. 6 days for the week containing 1988-09-30 for UTCI), and bin `n_days` counts can add up to fewer than 7 or than the month length. `SUM(n_days)` over the bins of a (birth, week/month, stat, `bin_type`) gives the number of days with data. In the current UTCI bins this affects 14,930 of 3.5M births in `br_dob_utci_bins` (at most 2 weeks, 1-2 days missing each) and 163,110 of 9.2M births in `br_mob_utci_bins`.
+*Counts checked on 2026-12-03.*
 
 ### Köppen-Geiger climate classification
 
-Static (non-daily) classification from the 1-km maps of
-[Beck et al. (2023), *Scientific Data* 10, 724](https://doi.org/10.1038/s41597-023-02549-6)
-([figshare](https://doi.org/10.6084/m9.figshare.21789074)), for the four historical 30-year
-periods (`1901_1930`, `1931_1960`, `1961_1990`, `1991_2020` which are based on ground observations; modelled future SSP periods can be added via
-`scenarios` in the two scripts). Classes are categorical, so instead of mean/min/max each cluster
-buffer (2 km urban / 10 km rural) gets:
+Static (non-daily) classification from the 1-km maps of [Beck et al. (2023), *Scientific Data* 10, 724](https://doi.org/10.1038/s41597-023-02549-6) ([figshare](https://doi.org/10.6084/m9.figshare.21789074)), for the four historical 30-year periods (`1901_1930`, `1931_1960`, `1961_1990`, `1991_2020` which are based on ground observations; modelled future SSP periods can be added via `scenarios` in the two scripts). Classes are categorical, so instead of mean/min/max each cluster buffer (2 km urban / 10 km rural) gets:
 
 | Table | Grain | Key columns |
-| --- | --- | --- |
+|------------------------|------------------------|------------------------|
 | `psu_koppenGeiger` | cluster x period | `kg_point` (class at the DHS coordinate), `kg_majority` (class covering most of the buffer's land), `kg_majority_frac`, `kg_n_classes`, `kg_valid_frac` (land share of the buffer), plus `*_class` codes such as `"Aw"` |
 | `psu_koppenGeiger_frac` | cluster x period x class | `kg_code`, `kg_class`, `kg_class_frac` (share of the buffer's land area in that class) |
 | `koppenGeiger_metadata` | class | `kg_code` (1-30), `kg_class`, `kg_main` (A-E), `kg_main_name`, `kg_description`, `kg_colour` |
 
-`kg_point` is NA for clusters whose coordinate falls on water (coastal clusters), while
-`kg_majority` is still defined from the buffer's land. Join on `DHSID` + `file_source`; pick the
-period matching your analysis (e.g. `1991_2020` for recent surveys).
+`kg_point` is NA for clusters whose coordinate falls on water (coastal clusters), while `kg_majority` is still defined from the buffer's land. Join on `DHSID` + `file_source`; pick the period matching your analysis (e.g. `1991_2020` for recent surveys).
 
-**Imputation for clusters with no land in their buffer.** A few clusters sit on small islands
-or atolls that the 1-km land mask treats as sea, so their whole buffer is NA. Only for these,
-`kg_majority` is set to the class of the nearest land cell within 100 km, flagged by
-`kg_majority_source = "nearest_land"` (otherwise `"buffer"`) with the distance in
-`kg_nearest_land_km`; `kg_point`, `kg_majority_frac` and `psu_koppenGeiger_frac` stay empty for
-them. On coastal DHS clusters, the class at a given distance matches the origin's class ~94% of
-the time at 5 km, ~87% at 25 km, ~81% at 50 km and ~67% at 100 km (main group A-E: 99%, 98%,
-96%, 91%), so filter on `kg_nearest_land_km` for a stricter rule. The list below is regenerated
-by [05_insert_koppen_geiger.R](scripts/02_build_master_parquet/05_insert_koppen_geiger.R):
+**Imputation for clusters with no land in their buffer.** A few clusters sit on small islands or atolls that the 1-km land mask treats as sea, so their whole buffer is NA. Only for these, `kg_majority` is set to the class of the nearest land cell within 100 km, flagged by `kg_majority_source = "nearest_land"` (otherwise `"buffer"`) with the distance in `kg_nearest_land_km`; `kg_point`, `kg_majority_frac` and `psu_koppenGeiger_frac` stay empty for them. On coastal DHS clusters, the class at a given distance matches the origin's class \~94% of the time at 5 km, \~87% at 25 km, \~81% at 50 km and \~67% at 100 km (main group A-E: 99%, 98%, 96%, 91%), so filter on `kg_nearest_land_km` for a stricter rule. The list below is regenerated by [05_insert_koppen_geiger.R](scripts/02_build_master_parquet/05_insert_koppen_geiger.R):
 
 <!-- koppenGeiger_imputation:start -->
-_12 of 180164 clusters (0.007%) have no land in their buffer; 12 were imputed from the nearest land within 100 km, 0 have no land within that radius and stay NA._
+
+*12 of 180164 clusters (0.007%) have no land in their buffer; 12 were imputed from the nearest land within 100 km, 0 have no land within that radius and stay NA.*
 
 | Survey | Clusters | DHSID | Nearest land (km) |
-| --- | ---: | --- | --- |
+|------------------|-------------------:|------------------|------------------|
 | IA2020DHS | 7 | IA202000058701, IA202000058703, IA202000058708, IA202000058713, IA202000058715, IA202000058720, IA202000058736 | 31.5, 31.5, 31.5, 58.0, 31.5, 31.4, 31.6 |
 | NG2008DHS | 1 | NG200800000773 | 10.5 |
 | PH2008DHS | 4 | PH200800000244, PH200800000455, PH200800000456, PH200800000647 | 2.5, 2.6, 3.5, 3.4 |
+
 <!-- koppenGeiger_imputation:end -->
 
+## DHS BR date-of-birth (DOB) coverage with GPS coordinates (`br_dhs_dob`)
 
-## DHS BR date-of-birth (DOB) coverage with GPS coordinates (`br_dhs_dob`) 
-
-Some DHS Birth History (BR) surveys record child date of birth (`b18`) and have GPS coordinates; those
-surveys are written to `dhs_geolink_db/br_dhs_dob` in addition to the standard
-`dhs_geolink_db/br_dhs` files (see `survey_ids_dob` in
-[scripts/01_download/DHS_br.R](scripts/01_download/DHS_br.R)).
+Some DHS Birth History (BR) surveys record child date of birth (`b18`) and have GPS coordinates; those surveys are written to `dhs_geolink_db/br_dhs_dob` in addition to the standard `dhs_geolink_db/br_dhs` files (see `survey_ids_dob` in [scripts/01_download/DHS_br.R](scripts/01_download/DHS_br.R)).
 
 The country-level overview below is generated directly from [dob_overview_table.md](dob_overview_table.md) by [scripts/01_download/DHS_br.R](scripts/01_download/DHS_br.R).
 
 <!-- dob_overview_table:start -->
+
 | Country | Code | Surveys with DOB | Total surveys with GPS | Years with DOB |
-| --- | --- | ---: | ---: | --- |
+|---------------|---------------|--------------:|--------------:|---------------|
 | Albania | AL | 1 | 2 | 2017 |
 | Angola | AO | 2 | 3 | 2015, 2023 |
 | Armenia | AM | 1 | 2 | 2016 |
@@ -211,90 +189,63 @@ The country-level overview below is generated directly from [dob_overview_table.
 | Uganda | UG | 1 | 5 | 2016 |
 | Zambia | ZM | 2 | 4 | 2018, 2024 |
 | Zimbabwe | ZW | 1 | 4 | 2015 |
+
 <!-- dob_overview_table:end -->
 
+## Birth exposure linkage by week (`br_dob_<variable>`) {#birth-exposure-linkage-by-week-br_dob_variable}
 
-## Birth exposure linkage by week (`br_dob_<variable>`)
+For each variable, [scripts/03_extract_summarise/insert_br_dob_exposure.R](scripts/03_extract_summarise/insert_br_dob_exposure.R) links births in `dhs_geolink_db/br_dhs_dob` (see DOB coverage above) to their cluster's weekly exposure history, keeping only births whose full 364-day pre-birth window fits inside that variable's exposure date coverage. The table below counts, per variable, how many clusters and births made it into `dhs_geolink_db/br_dob_<variable>/` across all countries processed so far.
 
-For each variable, [scripts/03_extract_summarise/insert_br_dob_exposure.R](scripts/03_extract_summarise/insert_br_dob_exposure.R)
-links births in `dhs_geolink_db/br_dhs_dob` (see DOB coverage above) to their cluster's weekly
-exposure history, keeping only births whose full 364-day pre-birth window fits inside that
-variable's exposure date coverage. The table below counts, per variable, how many clusters and
-births made it into `dhs_geolink_db/br_dob_<variable>/` across all countries processed so far.
-
-**Weeks:** `week` 1-52 counts back from the exact date of birth (`b18`): week 1 = the 7 days
-just before birth, week 52 = days 358-364 before. The day of birth is excluded. `value` is the
-mean of the daily `stat` over the week.
+**Weeks:** `week` 1-52 counts back from the exact date of birth (`b18`): week 1 = the 7 days just before birth, week 52 = days 358-364 before. The day of birth is excluded. `value` is the mean of the daily `stat` over the week.
 
 The table below is generated directly from [br_dob_exposure_overview_table.md](br_dob_exposure_overview_table.md) by [scripts/03_extract_summarise/insert_br_dob_exposure.R](scripts/03_extract_summarise/insert_br_dob_exposure.R). AOD has been deliberately not processed as deemed not relevant for the research.
 
 <!-- br_dob_exposure_overview_table:start -->
-| Variable | Countries processed | Clusters | Births |
-| --- | ---: | ---: | ---: |
-| PM25 | 41 | 64,986 | 2,775,487 |
-| AOD | 0 | 0 | 0 |
-| T2M | 41 | 64,265 | 3,515,804 |
-| TP | 41 | 64,265 | 3,515,804 |
-| UTCI | 41 | 64,994 | 3,545,068 |
+
+| Variable | Countries processed | Clusters |    Births |
+|----------|--------------------:|---------:|----------:|
+| PM25     |                  41 |   64,986 | 2,775,487 |
+| AOD      |                   0 |        0 |         0 |
+| T2M      |                  41 |   64,265 | 3,515,804 |
+| TP       |                  41 |   64,265 | 3,515,804 |
+| UTCI     |                  41 |   64,994 | 3,545,068 |
+
 <!-- br_dob_exposure_overview_table:end -->
 
-## Birth exposure linkage by month (`br_mob_<variable>`)
+## Birth exposure linkage by month (`br_mob_<variable>`) {#birth-exposure-linkage-by-month-br_mob_variable}
 
-For each variable, [scripts/03_extract_summarise/insert_br_mob_exposure.R](scripts/03_extract_summarise/insert_br_mob_exposure.R)
-links births in `dhs_geolink_db/br_dhs` (using `b3`, the Century Month Code of birth, which unlike
-`b18` is populated for essentially every BR record) to their cluster's monthly exposure history,
-keeping only births whose full 12-month pre-birth window fits inside that variable's exposure date
-coverage. The table below counts, per variable, how many clusters and births made it into
-`dhs_geolink_db/br_mob_<variable>/` across all countries processed so far.
+For each variable, [scripts/03_extract_summarise/insert_br_mob_exposure.R](scripts/03_extract_summarise/insert_br_mob_exposure.R) links births in `dhs_geolink_db/br_dhs` (using `b3`, the Century Month Code of birth, which unlike `b18` is populated for essentially every BR record) to their cluster's monthly exposure history, keeping only births whose full 12-month pre-birth window fits inside that variable's exposure date coverage. The table below counts, per variable, how many clusters and births made it into `dhs_geolink_db/br_mob_<variable>/` across all countries processed so far.
 
-**Months:** `month` 1-12 counts back from the birth month (`b3`): month 1 = the calendar month
-before the birth month, month 12 = twelve months before. The birth month is excluded. `value` is
-the mean of the daily `stat` over the calendar month.
+**Months:** `month` 1-12 counts back from the birth month (`b3`): month 1 = the calendar month before the birth month, month 12 = twelve months before. The birth month is excluded. `value` is the mean of the daily `stat` over the calendar month.
 
 The table below is generated directly from [br_mob_exposure_overview_table.md](br_mob_exposure_overview_table.md) by [scripts/03_extract_summarise/insert_br_mob_exposure.R](scripts/03_extract_summarise/insert_br_mob_exposure.R).
 
 <!-- br_mob_exposure_overview_table:start -->
-| Variable | Countries processed | Clusters | Births |
-| --- | ---: | ---: | ---: |
-| PM25 | 61 | 155,554 | 5,198,888 |
-| AOD | 0 | 0 | 0 |
-| T2M | 61 | 166,003 | 9,119,535 |
-| TP | 61 | 166,003 | 9,119,535 |
-| UTCI | 61 | 168,248 | 9,204,821 |
+
+| Variable | Countries processed | Clusters |    Births |
+|----------|--------------------:|---------:|----------:|
+| PM25     |                  61 |  155,554 | 5,198,888 |
+| AOD      |                   0 |        0 |         0 |
+| T2M      |                  61 |  166,003 | 9,119,535 |
+| TP       |                  61 |  166,003 | 9,119,535 |
+| UTCI     |                  61 |  168,248 | 9,204,821 |
+
 <!-- br_mob_exposure_overview_table:end -->
 
-## Binned temperature exposure linkage (`br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`)
+## Binned temperature exposure linkage (`br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`) {#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins}
 
-For T2M and UTCI, [scripts/03_extract_summarise/insert_br_dob_bins.R](scripts/03_extract_summarise/insert_br_dob_bins.R)
-and [insert_br_mob_bins.R](scripts/03_extract_summarise/insert_br_mob_bins.R) are
-companions to `insert_br_dob_exposure.R`/`insert_br_mob_exposure.R` above: instead of the mean of
-the daily stat per period, they count how many days in each weekly/monthly window fall into a
-temperature bin, per `stat` (mean/min/max). They run for one variable per call - T2M by default,
-or `Rscript insert_br_dob_bins.R utci` (run `04_insert_climatology.R utci` first). Per-variable
-settings (source table, absolute cutoffs, labels) live in [R/bin_config.R](R/bin_config.R). Two
-kinds of bin, distinguished by `bin_type`:
+For T2M and UTCI, [scripts/03_extract_summarise/insert_br_dob_bins.R](scripts/03_extract_summarise/insert_br_dob_bins.R) and [insert_br_mob_bins.R](scripts/03_extract_summarise/insert_br_mob_bins.R) are companions to `insert_br_dob_exposure.R`/`insert_br_mob_exposure.R` above: instead of the mean of the daily stat per period, they count how many days in each weekly/monthly window fall into a temperature bin, per `stat` (mean/min/max). They run for one variable per call - T2M by default, or `Rscript insert_br_dob_bins.R utci` (run `04_insert_climatology.R utci` first). Per-variable settings (source table, absolute cutoffs, labels) live in [R/bin_config.R](R/bin_config.R). Two kinds of bin, distinguished by `bin_type`:
 
 - `absolute`: fixed cutoffs in °C, lower-inclusive (a value on an edge goes to the bin above).
+
   - T2M: 5°C-wide (`<0`, `0-5`, `5-10`, ..., `35-40`, `>=40`).
-  - UTCI: the thermal-stress categories - `extreme_cold` (< -40), `very_strong_cold` (-40 to -27),
-    `strong_cold` (-27 to -13), `moderate_cold` (-13 to 0), `slight_cold` (0 to 9),
-    `no_thermal_stress` (9 to 26), `moderate_heat` (26 to 32), `strong_heat` (32 to 38),
-    `very_strong_heat` (38 to 46), `extreme_heat` (> 46).
-- `relative`: decile bins (`p0-10`, `p10-20`, ..., `p90-100`) defined by each cluster's own
-  1980-2010 climatology (`psu_t2m_climatology` / `psu_utci_climatology`, see
-  [scripts/03_extract_summarise/README.md](scripts/03_extract_summarise/README.md)) — a day is
-  judged against the local normal for that cluster/stat. 
+  - UTCI: the thermal-stress categories - `extreme_cold` (\< -40), `very_strong_cold` (-40 to -27), `strong_cold` (-27 to -13), `moderate_cold` (-13 to 0), `slight_cold` (0 to 9), `no_thermal_stress` (9 to 26), `moderate_heat` (26 to 32), `strong_heat` (32 to 38), `very_strong_heat` (38 to 46), `extreme_heat` (\> 46).
 
-  **Assumption:** the climatology thresholds are computed by pooling *all* days of
-  the year across 1980-2010 -
-  they are not stratified by month or day-of-year. 
+- `relative`: decile bins (`p0-10`, `p10-20`, ..., `p90-100`) defined by each cluster's own 1980-2010 climatology (`psu_t2m_climatology` / `psu_utci_climatology`, see [scripts/03_extract_summarise/README.md](scripts/03_extract_summarise/README.md)) — a day is judged against the local normal for that cluster/stat.
 
-Output is long format, one row per `(birth, period, stat, bin_type, bin)`, in
-`dhs_geolink_db/br_dob_<var>_bins/` (`week` 1-52, matching `br_dob_<var>`) and
-`dhs_geolink_db/br_mob_<var>_bins/` (`month` 1-12, matching `br_mob_<var>`), with an `n_days` count
-column. `n_days` is densified to 0, so every `(birth, period, stat)` has a
-complete set of bins to pivot on. Same eligibility rule as the mean-based tables: births whose full pre-birth window
-doesn't fit inside the source table's (`psu_era5_t2m` / `psu_era5_utci`) date coverage are dropped entirely.
+  **Assumption:** the climatology thresholds are computed by pooling *all* days of the year across 1980-2010 - they are not stratified by month or day-of-year.
+
+Output is long format, one row per `(birth, period, stat, bin_type, bin)`, in `dhs_geolink_db/br_dob_<var>_bins/` (`week` 1-52, matching `br_dob_<var>`) and `dhs_geolink_db/br_mob_<var>_bins/` (`month` 1-12, matching `br_mob_<var>`), with an `n_days` count column. `n_days` is densified to 0, so every `(birth, period, stat)` has a complete set of bins to pivot on. Same eligibility rule as the mean-based tables: births whose full pre-birth window doesn't fit inside the source table's (`psu_era5_t2m` / `psu_era5_utci`) date coverage are dropped entirely.
 
 ## DHS GPS survey inventory
 
@@ -307,8 +258,9 @@ This repo also keeps an inventory of DHS surveys that have GPS cluster data.
 The country-level overview below is generated directly from [country_overview_table.md](country_overview_table.md) by [scripts/01_download/DHS.R](scripts/01_download/DHS.R).
 
 <!-- country_overview_table:start -->
+
 | Country | Code | Survey types | Available years | Surveys | Clusters |
-| --- | --- | --- | --- | ---: | ---: |
+|------------|------------|------------|------------|-----------:|-----------:|
 | Albania | AL | DHS | 2008-09, 2017-18 | 2 | 1,165 |
 | Angola | AO | DHS, MIS | 2006-07, 2011, 2015-16, 2023-24 | 4 | 1,600 |
 | Armenia | AM | DHS | 2010, 2015-16 | 2 | 621 |
@@ -371,13 +323,11 @@ The country-level overview below is generated directly from [country_overview_ta
 | Uzbekistan | UZ | OTH | 2002 | 1 | 218 |
 | Zambia | ZM | DHS | 2007, 2013-14, 2018, 2024 | 4 | 2,118 |
 | Zimbabwe | ZW | DHS | 1999, 2005-06, 2010-11, 2015 | 4 | 1,410 |
+
 <!-- country_overview_table:end -->
 
-Some GPS observations do not have a DHS cluster ID or geographic coordinates. Those cases are collected in  [gps_missing_cluster.csv.csv](data/out/DHS/gps_missing_cluster.csv) for follow-up.
-
+Some GPS observations do not have a DHS cluster ID or geographic coordinates. Those cases are collected in [gps_missing_cluster.csv.csv](data/out/DHS/gps_missing_cluster.csv) for follow-up.
 
 Some GPS observations are falling outside of their country boundaries. Those cases are collected in [gps_out_of_bounds.gpkg](data/out/DHS/gps_out_of_bounds.gpkg) for follow-up.
 
-
 For more information about the errors during the processing please refer to the logfile at [dhs_processing_log.txt](data/out/DHS/dhs_processing_log.txt).
-
