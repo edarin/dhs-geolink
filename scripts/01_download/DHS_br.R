@@ -10,8 +10,8 @@ countries_filter <- c("ET", "NP")
 
 #
 
-source("R/setup.R")
-source("R/dhs_calendar_conversion.R")
+source(here::here("R/setup.R"))
+source(here::here("R/dhs_calendar_conversion.R"))
 load_env()
 
 # Configure rdhs

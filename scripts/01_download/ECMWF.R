@@ -1,6 +1,6 @@
 message(sprintf("START %s", Sys.time()))
-source("R/setup.R")
-source("R/ecmw_download.R")
+source(here::here("R/setup.R"))
+source(here::here("R/ecmw_download.R"))
 load_env()
 
 create_map_cluster_grid <- F
@@ -98,21 +98,20 @@ output_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), toupper(file_prefix))
 output_dir <- file.path("../dhs-geolink_data/in", toupper(file_prefix))
 dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
 
-# CDS credentials — store UIDs and API tokens in your .env as
-#   ECMWF_USER_1/2/3 (numeric CDS UIDs) and ECMWF_API_KEY_1/2/3
-users <- c(
-  Sys.getenv("ECMWF_USER_1"),
-  Sys.getenv("ECMWF_USER_2"),
-  Sys.getenv("ECMWF_USER_3"),
-  Sys.getenv("ECMWF_USER_4")
-)
-
-keys <- c(
-  Sys.getenv("ECMWF_API_KEY_1"),
-  Sys.getenv("ECMWF_API_KEY_2"),
-  Sys.getenv("ECMWF_API_KEY_3"),
-  Sys.getenv("ECMWF_API_KEY_4")
-)
+# CDS credentials — set ECMWF_USER (CDS user ID) and ECMWF_API_KEY (personal
+# access token) in your .env, see .env.example. To spread downloads over
+# several CDS accounts, add numbered pairs ECMWF_USER_1/ECMWF_API_KEY_1,
+# ECMWF_USER_2/ECMWF_API_KEY_2, ...: one download worker runs per account.
+env_all <- Sys.getenv()
+user_vars <- grep("^ECMWF_USER(_[0-9]+)?$", names(env_all), value = TRUE)
+key_vars <- sub("^ECMWF_USER", "ECMWF_API_KEY", user_vars)
+has_pair <- nzchar(env_all[user_vars]) & nzchar(Sys.getenv(key_vars))
+users <- as.character(env_all[user_vars[has_pair]])
+keys <- as.character(Sys.getenv(key_vars[has_pair]))
+if (length(keys) == 0) {
+  stop("Set ECMWF_USER and ECMWF_API_KEY in .env (see .env.example).", call. = FALSE)
+}
+rm(env_all, user_vars, key_vars, has_pair)
 
 # --- Load cluster coordinates and find buffer grid points -------------------
 

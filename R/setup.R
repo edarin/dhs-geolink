@@ -1,4 +1,4 @@
-source("requirements.R")
+source(here::here("requirements.R"))
 
 
 #' Get parquet directory from environment
@@ -18,50 +18,26 @@ get_parquet_dir <- function() {
   parquet_dir
 }
 
-#' Load environment variables from .env file
-#' Reads key-value pairs from a .env file and sets them as environment variables.
-#' The .env file should be in the working directory and contain lines in the format KEY=VALUE. Lines starting with # are treated as comments and ignored.
-#' @return NULL. Environment variables are set as a side effect.
+#' Load environment variables from the project's .env file
+#'
+#' Sets the variables in `.env` (repo root, see `.env.example`) with
+#' [readRenviron()]. Must be called before anything that reads
+#' `DATA_IN_FOLDER`, `DATA_OUT_FOLDER` or credentials. Values are not printed,
+#' so secrets stay out of logs.
+#'
+#' @param path Path to the .env file. Defaults to `.env` at the repo root.
+#' @return `TRUE` invisibly. Environment variables are set as a side effect.
 #' @export
-#' @examples
-#' # Assuming .env file contains:
-#' #' # DATA_IN_FOLDER=/path/to/data
-#' load_env()
-#' #' # After running load_env(), you can access the environment variable:
-#' data_in_folder <- Sys.getenv("DATA_IN_FOLDER")
-#' print(data_in_folder) # Should print the value set in .env
-#' #' # If .env file is missing, load_env() will throw an error:
-#' # load_env() # Error: No .env file found. Please create one with DATA_IN_FOLDER defined.
-
-#' Load environment variables
-#' Reads the .env file and sets environment variables. Must be called before any other function that relies on environment variables.
-#' @return NULL. Environment variables are set as a side effect.
-load_env <- function() {
-  env_file <- ".env"
-  if (file.exists(env_file)) {
-    lines <- readLines(env_file)
-    for (line in lines) {
-      # line=lines[1]
-      # Skip empty lines and comments
-      if (nzchar(line) && !startsWith(line, "#")) {
-        # Parse key=value
-        parts <- strsplit(line, "=", fixed = TRUE)[[1]] #
-        if (length(parts) == 2) {
-          key <- trimws(parts[1])
-          value <- trimws(parts[2])
-          # Remove quotes if present
-          value <- gsub("^['\"]|['\"]$", "", value)
-          print(paste("Setting environment variable:", key, "=", value))
-          .Internal(Sys.setenv(key, value))
-        }
-      }
-    }
-  } else {
+load_env <- function(path = here::here(".env")) {
+  if (!file.exists(path)) {
     stop(
-      "No .env file found. Please create one with DATA_IN_FOLDER defined.",
+      "No .env file found at ", path, ". Copy .env.example to .env and fill it in.",
       call. = FALSE
     )
   }
+  readRenviron(path)
+  message("Loaded environment variables from ", path)
+  invisible(TRUE)
 }
 
 #' Register a parquet file (or folder of per-country files) as a duckdb view
@@ -74,11 +50,12 @@ load_env <- function() {
 #'
 #' @param con A duckdb/DBI connection.
 #' @param name View name to create.
-#' @param path A file path, or a glob (containing `*`) matching multiple files.
+#' @param path A file path, a glob (containing `*`) matching multiple files,
+#'   or a character vector of file paths.
 #' @return Invisibly, `TRUE` if the view was created and `FALSE` if no
 #'   readable files were found.
 register_view <- function(con, name, path) {
-  is_glob <- grepl("\\*", path)
+  is_glob <- length(path) == 1 && grepl("\\*", path)
   files <- if (is_glob) Sys.glob(path) else path[file.exists(path)]
   if (length(files) == 0) {
     message("Skipping '", name, "': no files found at ", path)
@@ -132,8 +109,18 @@ register_view <- function(con, name, path) {
 #' (`tbl(con, "psu_metadata")`, etc). Tables whose files aren't present yet
 #' are silently skipped - check `dbListTables(con)` to see what's available.
 #'
-#' @param db_dir Path to the dhs_geolink_db folder. Defaults to
-#'   `DATA_OUT_FOLDER/dhs_geolink_db`.
+#' Works with both the full warehouse layout (`psu_era5_t2m/T2M_<CC>.parquet`)
+#' and the Zenodo download (`scripts/04_export/zenodo_export.R`: per-record
+#' folders such as `era5_t2m/T2M_<CC>.parquet`, or every file in one folder).
+#' Each table is looked up in its warehouse location first; if nothing is
+#' there, `db_dir` is searched recursively for its file-name pattern. File
+#' names are unique per table (e.g. `^T2M_[A-Z]{2}` never matches
+#' `br_dob_T2M_*` or `T2M_climatology_*`). The Zenodo copy has no
+#' `psu_metadata` (DHS coordinates); use `psu_index` (DHSID, SurveyId,
+#' file_source, DHSCLUST) to join to DHS recodes on SurveyId + v001.
+#'
+#' @param db_dir Path to the dhs_geolink_db folder, or to the folder holding
+#'   the Zenodo download. Defaults to `DATA_OUT_FOLDER/dhs_geolink_db`.
 #' @return An open duckdb connection with all available views registered.
 #' @export
 connect_dhs_geolink_db <- function(
@@ -141,32 +128,52 @@ connect_dhs_geolink_db <- function(
 ) {
   con <- DBI::dbConnect(duckdb::duckdb())
 
+  # name = c(warehouse path relative to db_dir, file-name regex used when the
+  # warehouse path has no files; NA = warehouse layout only).
+  cc <- "_[A-Z]{2}\\.parquet$"
   tables <- list(
-    psu_metadata = file.path(db_dir, "psu_metadata.parquet"),
-    survey_metadata = file.path(db_dir, "survey_metadata.parquet"),
-    psu_era5_t2m = file.path(db_dir, "psu_era5_t2m", "*.parquet"),
-    psu_era5_tp = file.path(db_dir, "psu_era5_tp", "*.parquet"),
-    psu_lghap_pm25 = file.path(db_dir, "psu_lghap_pm25", "*.parquet"),
-    psu_lghap_aod = file.path(db_dir, "psu_lghap_aod", "*.parquet"),
-    br_dhs_dob = file.path(db_dir, "br_dhs_dob", "*.parquet"),
-    br_dob_pm25 = file.path(db_dir, "br_dob_pm25", "*.parquet"),
-    br_dob_t2m = file.path(db_dir, "br_dob_t2m", "*.parquet"),
-    psu_t2m_climatology = file.path(db_dir, "psu_t2m_climatology", "*.parquet"),
-    br_dob_t2m_bins = file.path(db_dir, "br_dob_t2m_bins", "*.parquet"),
-    br_mob_t2m_bins = file.path(db_dir, "br_mob_t2m_bins", "*.parquet"),
-    psu_era5_utci = file.path(db_dir, "psu_era5_utci", "*.parquet"),
-    br_dob_utci = file.path(db_dir, "br_dob_utci", "*.parquet"),
-    br_mob_utci = file.path(db_dir, "br_mob_utci", "*.parquet"),
-    psu_utci_climatology = file.path(db_dir, "psu_utci_climatology", "*.parquet"),
-    br_dob_utci_bins = file.path(db_dir, "br_dob_utci_bins", "*.parquet"),
-    br_mob_utci_bins = file.path(db_dir, "br_mob_utci_bins", "*.parquet"),
-    psu_koppenGeiger = file.path(db_dir, "psu_koppenGeiger", "*.parquet"),
-    psu_koppenGeiger_frac = file.path(db_dir, "psu_koppenGeiger_frac", "*.parquet"),
-    koppenGeiger_metadata = file.path(db_dir, "koppenGeiger_metadata.parquet")
+    psu_metadata = c("psu_metadata.parquet", "^psu_metadata\\.parquet$"),
+    psu_index = c("psu_index.parquet", "^psu_index\\.parquet$"),
+    survey_metadata = c("survey_metadata.parquet", "^survey_metadata\\.parquet$"),
+    psu_era5_t2m = c("psu_era5_t2m/*.parquet", paste0("^T2M", cc)),
+    psu_era5_tp = c("psu_era5_tp/*.parquet", paste0("^TP", cc)),
+    psu_era5_utci = c("psu_era5_utci/*.parquet", paste0("^UTCI", cc)),
+    psu_lghap_pm25 = c("psu_lghap_pm25/*.parquet", paste0("^PM25", cc)),
+    psu_lghap_aod = c("psu_lghap_aod/*.parquet", paste0("^AOD", cc)),
+    psu_t2m_climatology = c("psu_t2m_climatology/*.parquet", paste0("^T2M_climatology", cc)),
+    psu_utci_climatology = c("psu_utci_climatology/*.parquet", paste0("^UTCI_climatology", cc)),
+    # Zenodo ships the countries merged into psu_koppenGeiger.parquet.
+    psu_koppenGeiger = c("psu_koppenGeiger/*.parquet", paste0("^(KG", cc, "|psu_koppenGeiger\\.parquet$)")),
+    psu_koppenGeiger_frac = c("psu_koppenGeiger_frac/*.parquet", paste0("^KG_FRAC", cc)),
+    koppenGeiger_metadata = c("koppenGeiger_metadata.parquet", "^koppenGeiger_metadata\\.parquet$"),
+    br_dhs_dob = c("br_dhs_dob/*.parquet", NA),
+    br_dob_pm25 = c("br_dob_pm25/*.parquet", NA),
+    br_dob_t2m = c("br_dob_t2m/*.parquet", NA),
+    br_dob_t2m_bins = c("br_dob_t2m_bins/*.parquet", NA),
+    br_mob_t2m_bins = c("br_mob_t2m_bins/*.parquet", NA),
+    br_dob_utci = c("br_dob_utci/*.parquet", NA),
+    br_mob_utci = c("br_mob_utci/*.parquet", NA),
+    br_dob_utci_bins = c("br_dob_utci_bins/*.parquet", NA),
+    br_mob_utci_bins = c("br_mob_utci_bins/*.parquet", NA)
   )
 
+  missing <- character(0)
   for (name in names(tables)) {
-    register_view(con, name, tables[[name]])
+    path <- file.path(db_dir, tables[[name]][1])
+    file_regex <- tables[[name]][2]
+    found <- if (grepl("\\*", path)) Sys.glob(path) else path[file.exists(path)]
+    if (length(found) == 0 && !is.na(file_regex)) {
+      found <- list.files(db_dir, pattern = file_regex, recursive = TRUE, full.names = TRUE)
+      if (length(found) > 0) path <- sort(found)
+    }
+    if (length(found) == 0) {
+      missing <- c(missing, name)
+      next
+    }
+    register_view(con, name, path)
+  }
+  if (length(missing) > 0) {
+    message("Not available in ", db_dir, ": ", paste(missing, collapse = ", "))
   }
 
   con

@@ -1,4 +1,4 @@
-source("R/setup.R")
+source(here::here("R/setup.R"))
 # TODO: split this script into multiple smaller scripts for better readability and maintainability, e.g. one for downloading metadata, one for downloading datasets, one for processing GPS data, etc.
 ## Set up your DHS credentials
 load_env()
