@@ -88,6 +88,9 @@ extract_day <- function(nc_file, psu, date = NA) {
       names_to = "stat",
       values_to = "value"
     ) |>
-    mutate(date = date)
+    # exact_extract() returns NaN (not NA) for the mean of a buffer with no
+    # valid cells, while min/max come back NA. Store all three as NA so a
+    # no-data cluster-day is NULL in parquet, like every other missing value.
+    mutate(value = if_else(is.nan(value), NA_real_, value), date = date)
   return(vals)
 }

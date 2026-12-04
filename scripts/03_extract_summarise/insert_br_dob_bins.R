@@ -5,7 +5,8 @@ source(here::here("R/bin_config.R"))
 load_env()
 
 # Companion to insert_br_dob_exposure.R: for the same 52 weekly windows
-# before each birth's exact birth_date (b18), counts how many of a week's 7
+# before each birth's exact birth_date (b18), plus week 0 (birth_date and
+# the 6 days after it), counts how many of a week's 7
 # days fall into each of two kinds of temperature bin, separately per stat
 # (mean/min/max):
 #   - absolute: fixed cutoffs in C (T2M: 5C-wide, <0 ... >=40; UTCI: the
@@ -29,7 +30,10 @@ load_env()
 #
 # Same eligibility rule as insert_br_dob_exposure.R: births whose full
 # 364-day window doesn't fit inside the source table's date coverage are dropped
-# entirely.
+# entirely. Same week-0 rule too: week 0 is complete-or-absent, kept only if
+# birth_date+6 falls inside the coverage (last non-NULL date of the source
+# table), and never affects eligibility. Filtering week >= 1 gives exactly the
+# pre-week-0 output.
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 br_dob_dir <- file.path(db_base, "br_dhs_dob")
@@ -186,7 +190,10 @@ for (cc in sort(countries)) {
       # decode. min_bd/max_bd bound the ELIGIBLE births only, so every batch
       # window below is guaranteed non-degenerate (any birth_date between them
       # already satisfies the coverage check, since that check is just a fixed
-      # interval on birth_date).
+      # interval on birth_date). week0_max_date is the last date with a
+      # non-NULL value - the same coverage end insert_br_dob_exposure.R uses
+      # for its week-0 rule (this one needs a scan of date/value, not just
+      # parquet statistics).
       bounds <- DBI::dbGetQuery(
         con,
         sprintf(
@@ -204,9 +211,15 @@ for (cc in sort(countries)) {
              WHERE birth_date - INTERVAL 364 DAY >= coverage.min_date
                AND birth_date - INTERVAL 1 DAY <= coverage.max_date
            )
-           SELECT MIN(birth_date) AS min_bd, MAX(birth_date) AS max_bd, COUNT(*) AS n FROM eligible",
+           SELECT
+             MIN(birth_date) AS min_bd,
+             MAX(birth_date) AS max_bd,
+             COUNT(*) AS n,
+             (SELECT MAX(date::DATE) FROM read_parquet('%s') WHERE value IS NOT NULL) AS week0_max_date
+           FROM eligible",
           br_path,
           psu_metadata_path,
+          exposure_path,
           exposure_path
         )
       )
@@ -220,6 +233,12 @@ for (cc in sort(countries)) {
       } else {
         min_bd <- as.Date(bounds$min_bd)
         max_bd <- as.Date(bounds$max_bd)
+      }
+      # Empty source table: no birth can have week 0.
+      week0_max_date <- if (is.na(bounds$week0_max_date)) {
+        as.Date("1900-01-01")
+      } else {
+        as.Date(bounds$week0_max_date)
       }
       batch_starts <- seq(min_bd, max_bd, by = batch_width_days)
       batch_ends <- c(batch_starts[-1], max_bd + 1)
@@ -261,7 +280,7 @@ for (cc in sort(countries)) {
                  WHERE birth_date >= DATE '%s' AND birth_date < DATE '%s'
                ),
                -- Restricting the exposure scan to this batch's own date span
-               -- (window width + 364-day lookback) is what keeps the join's
+               -- (window width + 364-day lookback + 7 days for week 0) is what keeps the join's
                -- build side bounded no matter how large the country is - see
                -- the batch_width_days comment above the main loop.
                exposure AS (
@@ -269,7 +288,7 @@ for (cc in sort(countries)) {
                  FROM read_parquet('%s')
                  WHERE value IS NOT NULL -- no-data days (value = NULL) would otherwise fall into the CASE ELSE bin
                    AND date::DATE >= DATE '%s' - INTERVAL 364 DAY
-                   AND date::DATE < DATE '%s'
+                   AND date::DATE < DATE '%s' + INTERVAL 7 DAY
                ),
                climatology AS (%s),
                -- The exposure join matches on DHSID/file_source equality plus a
@@ -284,8 +303,10 @@ for (cc in sort(countries)) {
                -- DuckDB hash-probes directly instead of building and discarding
                -- that fan-out (verified via EXPLAIN: the join's row estimate for
                -- this query drops from ~19.5B to ~159M on the batch-sized data).
+               -- day_offset -6..0 is week 0 (birth_date .. birth_date+6),
+               -- 1..364 is weeks 1-52.
                day_offsets AS (
-                 SELECT UNNEST(generate_series(1, 364)) AS day_offset
+                 SELECT UNNEST(generate_series(-6, 364)) AS day_offset
                ),
                births_days AS (
                  SELECT
@@ -294,10 +315,19 @@ for (cc in sort(countries)) {
                    eligible_births.bord,
                    eligible_births.DHSID,
                    eligible_births.file_source,
-                   ((day_offset - 1) // 7) + 1 AS week,
+                   -- Explicit week-0 branch: DuckDB's // truncates toward
+                   -- zero, so ((day_offset - 1) // 7) + 1 would put day_offset
+                   -- -6..0 in week 1.
+                   CASE
+                     WHEN day_offset <= 0 THEN 0
+                     ELSE ((day_offset - 1) // 7) + 1
+                   END AS week,
                    eligible_births.birth_date - (day_offset * INTERVAL 1 DAY) AS exp_date
                  FROM eligible_births
                  CROSS JOIN day_offsets
+                 -- Week 0 only when all 7 of its days are inside coverage.
+                 WHERE day_offset >= 1
+                    OR eligible_births.birth_date + INTERVAL 6 DAY <= DATE '%s'
                ),
                joined AS (
                  SELECT
@@ -319,7 +349,7 @@ for (cc in sort(countries)) {
                   AND births_days.file_source = c.file_source
                   AND exposure.stat = c.stat
                ),
-               joined_f AS MATERIALIZED (SELECT * FROM joined WHERE week BETWEEN 1 AND 52),
+               joined_f AS MATERIALIZED (SELECT * FROM joined WHERE week BETWEEN 0 AND 52),
                abs_bins(bin) AS (
                  VALUES %s
                ),
@@ -377,6 +407,7 @@ for (cc in sort(countries)) {
             format(w_start),
             format(w_end),
             climatology_sql,
+            format(week0_max_date),
             abs_bin_case,
             rel_bin_case,
             abs_bin_values_sql(cfg),
@@ -394,7 +425,7 @@ for (cc in sort(countries)) {
         ))
       }
 
-      # Merging is not a re-aggregation: a birth's 364-day window never
+      # Merging is not a re-aggregation: a birth's window (364 days + week 0) never
       # crosses a batch boundary (batches split on birth_date, and each batch
       # already produced the full densified bin shape for its own births), so
       # the fragments only need stacking. But stacking them as-is keeps
@@ -421,6 +452,7 @@ for (cc in sort(countries)) {
       # stat), SUM(n_days) for a given bin_type must equal the number of
       # daily exposure rows that contributed to that (birth, week, stat) -
       # i.e. bins partition the days, they don't lose or double-count any.
+      # Births without week 0 are logged as a NOTE (see the header comment).
       checks <- DBI::dbGetQuery(
         con,
         sprintf(
@@ -455,7 +487,10 @@ for (cc in sort(countries)) {
              (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM births) AS n_births_input,
              (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM eligible_births) AS n_births_eligible,
              (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output) AS n_births_output,
-             (SELECT COUNT(*) FROM output WHERE week < 1 OR week > 52) AS n_bad_weeks,
+             (SELECT COUNT(*) FROM output WHERE week < 0 OR week > 52) AS n_bad_weeks,
+             (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output)
+               - (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output WHERE week = 0)
+               AS n_births_no_week0,
              (SELECT COUNT(*) FROM output WHERE bin_type NOT IN ('absolute', 'relative')) AS n_bad_bin_type,
              (SELECT COUNT(*) FROM per_period WHERE total_days > 7) AS n_period_over_7,
              (SELECT COUNT(*) FROM per_period WHERE bin_type = 'absolute') AS n_absolute_periods,
@@ -497,9 +532,16 @@ for (cc in sort(countries)) {
           checks$n_births_eligible
         ))
       }
+      if (checks$n_births_no_week0 > 0) {
+        message(sprintf(
+          "    NOTE: %s has %d output births without week 0 (birth_date+6 past coverage end, or no data that week)",
+          cc,
+          checks$n_births_no_week0
+        ))
+      }
       if (checks$n_bad_weeks > 0) {
         message(sprintf(
-          "    WARNING: %s has %d rows with week outside [1, 52]",
+          "    WARNING: %s has %d rows with week outside [0, 52]",
           cc,
           checks$n_bad_weeks
         ))

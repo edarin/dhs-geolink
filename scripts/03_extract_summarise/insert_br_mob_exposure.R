@@ -7,7 +7,7 @@ load_env()
 # subset in br_dhs_dob) to its cluster's exposure history in one of the
 # long-format dhs_geolink_db tables (lghap_pm25, lghap_aod, era5_t2m,
 # era5_tp, ...) and collapses the 12 calendar months before the birth month
-# into 12 monthly stats.
+# into 12 monthly stats, plus month 0 (the birth month itself).
 #
 # All countries in br_dhs are processed for a given variable, intersected
 # with whatever countries that exposure table covers (b3 has no missingness
@@ -16,13 +16,20 @@ load_env()
 # Per birth:
 #   birth_month_date = first day of the Gregorian month encoded by b3
 #                       (DHS Century Month Code: month 1 = 1900-01)
+#   month 0  = the birth month itself (birth_month_date .. end of that month)
 #   month 1  = the calendar month immediately before birth_month_date
 #   month 12 = the most distant month in the window (12 months before)
+# Months 1-12 are the original pre-birth window: filtering month >= 1 gives
+# exactly the pre-month-0 output.
 # Each month's value is the mean of the daily stat (mean/min/max) already
 # computed in the source table - i.e. monthly mean-of-daily-mean,
 # mean-of-daily-max, mean-of-daily-min. Births whose full 12-month window
 # doesn't fit inside the source table's date coverage are dropped entirely
 # (see eligible_births below) rather than kept with a truncated history.
+# Month 0 does NOT affect eligibility: it is complete-or-absent - included
+# only if the whole birth month falls inside the source table's coverage
+# (has_month0), otherwise that birth simply has no month-0 rows (typically
+# births in the last month of coverage).
 #
 # bord (birth order number) is carried through as the birth-level id
 # alongside caseid: caseid alone is not unique within a mother's birth
@@ -142,8 +149,13 @@ link_birth_month_exposure <- function(var) {
                -- inside the exposure table's date coverage, so every output
                -- birth has a shot at all 12 months rather than a truncated,
                -- silently-partial history.
+               -- Month 0 (the birth month) is not part of the eligibility
+               -- rule: it is kept only when the source table covers every day
+               -- of that month (has_month0), otherwise left out.
                eligible_births AS (
-                 SELECT births.*
+                 SELECT
+                   births.*,
+                   births.birth_month_date + INTERVAL 1 MONTH - INTERVAL 1 DAY <= coverage.max_date AS has_month0
                  FROM births, coverage
                  WHERE births.birth_month_date - INTERVAL 12 MONTH >= coverage.min_date
                    AND births.birth_month_date - INTERVAL 1 DAY <= coverage.max_date
@@ -166,7 +178,11 @@ link_birth_month_exposure <- function(var) {
                    ON eligible_births.DHSID = exposure.DHSID
                   AND eligible_births.file_source = exposure.file_source
                   AND exposure.date >= eligible_births.birth_month_date - INTERVAL 12 MONTH
-                  AND exposure.date < eligible_births.birth_month_date
+                  AND exposure.date < CASE
+                        WHEN eligible_births.has_month0
+                          THEN eligible_births.birth_month_date + INTERVAL 1 MONTH
+                        ELSE eligible_births.birth_month_date
+                      END
                )
                SELECT
                  SurveyId,
@@ -178,7 +194,7 @@ link_birth_month_exposure <- function(var) {
                  stat,
                  avg(value) AS value
                FROM joined
-               WHERE month BETWEEN 1 AND 12
+               WHERE month BETWEEN 0 AND 12
                GROUP BY SurveyId, caseid, bord, DHSID, month, stat
                ORDER BY caseid, bord, month, stat
              ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
@@ -207,8 +223,11 @@ link_birth_month_exposure <- function(var) {
         #   that specific cluster's data (e.g. cloud-gap days in AOD), not the
         #   coverage-window filter, and is worth watching. Output must never
         #   exceed eligible, which would signal a join fanning out rows.
-        # - month must always be in [1, 12] (guaranteed by the query's WHERE
+        # - month must always be in [0, 12] (guaranteed by the query's WHERE
         #   clause, checked here as a belt-and-braces regression check).
+        # - births in the output without month 0 are logged as a NOTE: either
+        #   the birth month runs past the coverage end (expected) or that
+        #   cluster has no data for that month.
         checks <- DBI::dbGetQuery(
           con,
           sprintf(
@@ -238,7 +257,10 @@ link_birth_month_exposure <- function(var) {
                (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM births) AS n_births_input,
                (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM eligible_births) AS n_births_eligible,
                (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output) AS n_births_output,
-               (SELECT COUNT(*) FROM output WHERE month < 1 OR month > 12) AS n_bad_months",
+               (SELECT COUNT(*) FROM output WHERE month < 0 OR month > 12) AS n_bad_months,
+               (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output)
+                 - (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output WHERE month = 0)
+                 AS n_births_no_month0",
             file.path(br_dir, sprintf("BR_%s.parquet", cc)),
             psu_metadata_path,
             file.path(
@@ -288,9 +310,17 @@ link_birth_month_exposure <- function(var) {
             checks$n_births_eligible - checks$n_births_output
           ))
         }
+        if (checks$n_births_no_month0 > 0) {
+          message(sprintf(
+            "    NOTE: %s/%s has %d output births without month 0 (birth month runs past coverage end, or no data that month)",
+            var,
+            cc,
+            checks$n_births_no_month0
+          ))
+        }
         if (checks$n_bad_months > 0) {
           message(sprintf(
-            "    WARNING: %s/%s has %d rows with month outside [1, 12]",
+            "    WARNING: %s/%s has %d rows with month outside [0, 12]",
             var,
             cc,
             checks$n_bad_months

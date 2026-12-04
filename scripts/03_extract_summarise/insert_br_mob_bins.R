@@ -5,7 +5,8 @@ source(here::here("R/bin_config.R"))
 load_env()
 
 # Companion to insert_br_mob_exposure.R: for the same 12 calendar-month
-# windows before each birth's birth month (b3), counts how many days in
+# windows before each birth's birth month (b3), plus month 0 (the birth month
+# itself), counts how many days in
 # that calendar month fall into each of two kinds of temperature bin,
 # separately per stat (mean/min/max):
 #   - absolute: fixed cutoffs in C (T2M: 5C-wide, <0 ... >=40; UTCI: the
@@ -33,7 +34,10 @@ load_env()
 #
 # Same eligibility rule as insert_br_mob_exposure.R: births whose full
 # 12-month window doesn't fit inside the source table's date coverage are dropped
-# entirely.
+# entirely. Same month-0 rule too: month 0 is complete-or-absent, kept only if
+# the whole birth month falls inside the coverage (last non-NULL date of the
+# source table), and never affects eligibility. Filtering month >= 1 gives
+# exactly the pre-month-0 output.
 
 db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 br_dir <- file.path(db_base, "br_dhs")
@@ -191,7 +195,10 @@ for (cc in sort(countries)) {
       # decode. min_bd/max_bd bound the ELIGIBLE births only, so every batch
       # window below is guaranteed non-degenerate (any birth_month_date
       # between them already satisfies the coverage check, since that check
-      # is just a fixed interval on birth_month_date).
+      # is just a fixed interval on birth_month_date). month0_max_date is the
+      # last date with a non-NULL value - the same coverage end
+      # insert_br_mob_exposure.R uses for its month-0 rule (this one needs a
+      # scan of date/value, not just parquet statistics).
       bounds <- DBI::dbGetQuery(
         con,
         sprintf(
@@ -209,9 +216,15 @@ for (cc in sort(countries)) {
              WHERE birth_month_date - INTERVAL 12 MONTH >= coverage.min_date
                AND birth_month_date - INTERVAL 1 DAY <= coverage.max_date
            )
-           SELECT MIN(birth_month_date) AS min_bd, MAX(birth_month_date) AS max_bd, COUNT(*) AS n FROM eligible",
+           SELECT
+             MIN(birth_month_date) AS min_bd,
+             MAX(birth_month_date) AS max_bd,
+             COUNT(*) AS n,
+             (SELECT MAX(date::DATE) FROM read_parquet('%s') WHERE value IS NOT NULL) AS month0_max_date
+           FROM eligible",
           br_path,
           psu_metadata_path,
+          exposure_path,
           exposure_path
         )
       )
@@ -225,6 +238,12 @@ for (cc in sort(countries)) {
       } else {
         min_bd <- as.Date(bounds$min_bd)
         max_bd <- as.Date(bounds$max_bd)
+      }
+      # Empty source table: no birth can have month 0.
+      month0_max_date <- if (is.na(bounds$month0_max_date)) {
+        as.Date("1900-01-01")
+      } else {
+        as.Date(bounds$month0_max_date)
       }
       batch_starts <- seq(min_bd, max_bd, by = batch_width_days)
       batch_ends <- c(batch_starts[-1], max_bd + 1)
@@ -266,7 +285,7 @@ for (cc in sort(countries)) {
                  WHERE birth_month_date >= DATE '%s' AND birth_month_date < DATE '%s'
                ),
                -- Restricting the exposure scan to this batch's own date span
-               -- (window width + 12-month lookback) is what keeps the join's
+               -- (window width + 12-month lookback + 1 month for month 0) is what keeps the join's
                -- build side bounded no matter how large the country is - see
                -- the batch_width_days comment above the main loop.
                exposure AS (
@@ -274,7 +293,7 @@ for (cc in sort(countries)) {
                  FROM read_parquet('%s')
                  WHERE value IS NOT NULL -- no-data days (value = NULL) would otherwise fall into the CASE ELSE bin
                    AND date::DATE >= DATE '%s' - INTERVAL 12 MONTH
-                   AND date::DATE < DATE '%s'
+                   AND date::DATE < DATE '%s' + INTERVAL 1 MONTH
                ),
                climatology AS (%s),
                -- The exposure join matches on DHSID/file_source equality plus a
@@ -290,10 +309,13 @@ for (cc in sort(countries)) {
                -- depending on whether it includes a leap February); the real
                -- month number is recomputed below from exp_date, and the
                -- joined_f filter still drops any day that ends up outside
-               -- months 1-12 (i.e. day_offset 365/366 when the window is
+               -- months 0-12 (i.e. day_offset 365/366 when the window is
                -- shorter), so this doesn't change which days count.
+               -- day_offset -30..0 covers month 0 (birth_month_date .. +30
+               -- days); in months shorter than 31 days the extra days fall
+               -- in the next month (month = -1) and joined_f drops them.
                day_offsets AS (
-                 SELECT UNNEST(generate_series(1, 366)) AS day_offset
+                 SELECT UNNEST(generate_series(-30, 366)) AS day_offset
                ),
                births_days AS (
                  SELECT
@@ -306,6 +328,10 @@ for (cc in sort(countries)) {
                    eligible_births.birth_month_date - (day_offset * INTERVAL 1 DAY) AS exp_date
                  FROM eligible_births
                  CROSS JOIN day_offsets
+                 -- Month 0 only when every day of the birth month is inside
+                 -- coverage.
+                 WHERE day_offset >= 1
+                    OR eligible_births.birth_month_date + INTERVAL 1 MONTH - INTERVAL 1 DAY <= DATE '%s'
                ),
                joined AS (
                  SELECT
@@ -331,7 +357,7 @@ for (cc in sort(countries)) {
                   AND births_days.file_source = c.file_source
                   AND exposure.stat = c.stat
                ),
-               joined_f AS MATERIALIZED (SELECT * FROM joined WHERE month BETWEEN 1 AND 12),
+               joined_f AS MATERIALIZED (SELECT * FROM joined WHERE month BETWEEN 0 AND 12),
                abs_bins(bin) AS (
                  VALUES %s
                ),
@@ -389,6 +415,7 @@ for (cc in sort(countries)) {
             format(w_start),
             format(w_end),
             climatology_sql,
+            format(month0_max_date),
             abs_bin_case,
             rel_bin_case,
             abs_bin_values_sql(cfg),
@@ -406,7 +433,7 @@ for (cc in sort(countries)) {
         ))
       }
 
-      # Merging is not a re-aggregation: a birth's 12-month window never
+      # Merging is not a re-aggregation: a birth's window (12 months + month 0) never
       # crosses a batch boundary (batches split on birth_month_date, and each batch
       # already produced the full densified bin shape for its own births), so
       # the fragments only need stacking. But stacking them as-is keeps
@@ -433,6 +460,7 @@ for (cc in sort(countries)) {
       # stat, bin_type), SUM(n_days) must never exceed 31 (loosest possible
       # calendar-month length) - a coarse belt-and-braces check, since exact
       # month length varies 28-31 and isn't worth recomputing per birth here.
+      # Births without month 0 are logged as a NOTE (see the header comment).
       checks <- DBI::dbGetQuery(
         con,
         sprintf(
@@ -467,7 +495,10 @@ for (cc in sort(countries)) {
              (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM births) AS n_births_input,
              (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM eligible_births) AS n_births_eligible,
              (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output) AS n_births_output,
-             (SELECT COUNT(*) FROM output WHERE month < 1 OR month > 12) AS n_bad_months,
+             (SELECT COUNT(*) FROM output WHERE month < 0 OR month > 12) AS n_bad_months,
+             (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output)
+               - (SELECT COUNT(DISTINCT (SurveyId, caseid, bord)) FROM output WHERE month = 0)
+               AS n_births_no_month0,
              (SELECT COUNT(*) FROM output WHERE bin_type NOT IN ('absolute', 'relative')) AS n_bad_bin_type,
              (SELECT COUNT(*) FROM per_period WHERE total_days > 31) AS n_period_over_31,
              (SELECT COUNT(*) FROM per_period WHERE bin_type = 'absolute') AS n_absolute_periods,
@@ -509,9 +540,16 @@ for (cc in sort(countries)) {
           checks$n_births_eligible
         ))
       }
+      if (checks$n_births_no_month0 > 0) {
+        message(sprintf(
+          "    NOTE: %s has %d output births without month 0 (birth month runs past coverage end, or no data that month)",
+          cc,
+          checks$n_births_no_month0
+        ))
+      }
       if (checks$n_bad_months > 0) {
         message(sprintf(
-          "    WARNING: %s has %d rows with month outside [1, 12]",
+          "    WARNING: %s has %d rows with month outside [0, 12]",
           cc,
           checks$n_bad_months
         ))
