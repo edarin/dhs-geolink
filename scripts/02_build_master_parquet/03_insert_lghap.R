@@ -36,7 +36,7 @@ sexratio_drive <- T
 countries_filter <- "Ethiopia"
 
 if (sexratio_drive) {
-  .Internal(Sys.setenv("DATA_IN_FOLDER", "/mnt/ndph/SEXRATIO/data/in"))
+  Sys.setenv(DATA_IN_FOLDER = "/mnt/ndph/SEXRATIO/data/in")
 }
 
 monthly_base <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "monthly")
@@ -171,14 +171,27 @@ for (var in lghap_vars) {
           sprintf(".tmp_%s_%s.parquet", toupper(var), cc)
         )
 
+        # Monthly files written before extract_day() converted NaN to NA
+        # store the mean of an empty buffer (472 island/coastal clusters)
+        # as NaN, which DuckDB doesn't treat as NULL - it would propagate
+        # through avg() into the br_* tables. Normalise to NULL here too.
+        #
+        # DICTIONARY_SIZE_LIMIT 1 turns off parquet dictionary encoding
+        # (forces PLAIN). Since DuckDB 1.5 the writer dictionary-encodes
+        # DHSID; with rows sorted by date every row group holds nearly all
+        # of a country's cluster IDs, so each of the ~thousands of row
+        # groups repeats the full ID dictionary (Egypt AOD: DHSID 41MB ->
+        # 229MB). PLAIN + zstd compresses the repeating IDs far better.
         DBI::dbExecute(
           con,
           sprintf(
             "COPY (
-               SELECT country, DHSID, file_source, date, stat, value, variable
+               SELECT country, DHSID, file_source, date, stat,
+                      CASE WHEN isnan(value) THEN NULL ELSE value END AS value,
+                      variable
                FROM read_parquet([%s], union_by_name = true)
                ORDER BY date
-             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
+             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', DICTIONARY_SIZE_LIMIT 1)",
             files_sql,
             tmp_path
           )
