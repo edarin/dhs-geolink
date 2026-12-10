@@ -1,6 +1,6 @@
-| Variable | Countries processed | Clusters | Births |
+| Variable | Countries | Clusters | Births |
 | --- | ---: | ---: | ---: |
-| PM25 | 41 | 64,986 | 2,775,487 |
+| PM25 | 41 | 64,924 | 2,773,884 |
 | AOD | 0 | 0 | 0 |
 | T2M | 41 | 64,265 | 3,515,804 |
 | TP | 41 | 64,265 | 3,515,804 |
