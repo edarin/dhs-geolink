@@ -1,6 +1,6 @@
-# dhs_geolink
+# DHS-GeoLink
 
-Project name: **dhs_geolink**.\
+Project name: **DHS-GeoLink**.\
 R package identifier: **dhsgeolink**.
 
 *Last updated 2026-12-03*
