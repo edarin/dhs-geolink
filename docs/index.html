@@ -359,6 +359,11 @@
       font-weight: 600;
     }
 
+    .note {
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
     pre {
       font-family: var(--mono);
       font-size: .84rem;
@@ -448,8 +453,9 @@
       <h1>Daily heat, rain and air pollution for every geolocated DHS cluster.</h1>
       <p class="standfirst">DHS-GeoLink attaches daily temperature, heat-stress, rainfall and
         air-pollution histories since 1980 to each Demographic and Health Survey cluster with GPS
-        data, across 62 countries, ready to join onto DHS recode files. Scripts to build pre-birth
-        exposures for individual births are included too.</p>
+        data, across 62 countries, ready to join onto DHS recode files. The cluster data are openly available on Zenodo;
+        pre-birth exposures for individual births can be computed with the R package or requested
+        from the project on Github.</p>
       <p class="standfirst" style="margin-top:12px">Built as part of SEXRATIO, an ERC Consolidator Grant project.</p>
     </div>
 
@@ -3282,6 +3288,7 @@
     <div class="ledger">
       <div><b>62</b><span>countries</span></div>
       <div><b>180,164</b><span>survey clusters</span></div>
+      <div><b>6</b><span>climate variables</span></div>
       <div><b>9.2 M</b><span>births linked by month</span></div>
       <div><b>3.5 M</b><span>births linked by week</span></div>
       <div><b>1980–2025</b><span>daily climate record</span></div>
@@ -3419,10 +3426,10 @@
         <text x="208" y="96">2 / 10 km</text>
         <text x="20" y="206">climate grid (ERA5-Land ≈ 9 km)</text>
         <line class="lead" x1="400" y1="102" x2="452" y2="102" marker-end="url(#arr)" />
-        <text class="out" x="470" y="80">DHSID · date</text>
-        <text x="470" y="104">mean · area-weighted</text>
-        <text x="470" y="124">min · area-weighted</text>
-        <text x="470" y="144">max · area-weighted</text>
+        <text class="out" x="470" y="80">DHSID, date</text>
+        <text x="470" y="104">mean, area-weighted</text>
+        <text x="470" y="124">min, area-weighted</text>
+        <text x="470" y="144">max, area-weighted</text>
       </svg>
       <figcaption>Grid cells overlapping the cluster buffer contribute in proportion to the area they share with it.
       </figcaption>
@@ -3490,31 +3497,33 @@
 
     <section id="clusters">
       <h2>Cluster-level data</h2>
-      <p>A folder of Parquet files, one per country and variable, keyed on <code>DHSID</code> and
-        <code>SurveyId</code> so they join directly onto DHS household, individual and birth recode
-        files.
+      <p>A folder of Parquet files, one per country and variable, keyed on <code>DHSID</code>. The
+        cluster index links them to DHS household, individual and birth recode files through
+        <code>SurveyId</code> and the cluster number <code>v001</code>.
       </p>
       <dl class="tables">
         <div>
           <dt>psu_era5_t2m, psu_era5_tp<br>psu_era5_utci<br>psu_lghap_pm25, psu_lghap_aod<small>cluster × day ×
-              stat</small></dt>
+              stat<br>open on Zenodo</small></dt>
           <dd>The full daily series per cluster, as mean, minimum and maximum over the buffer. Build any window or
             indicator you need: heatwaves, seasonal averages, conditions at interview.</dd>
         </div>
         <div>
-          <dt>psu_t2m_climatology<br>psu_utci_climatology<small>cluster × stat × decile</small></dt>
+          <dt>psu_t2m_climatology<br>psu_utci_climatology<small>cluster × stat × decile<br>compute with the
+              package</small></dt>
           <dd>Each cluster's own 1980–2010 temperature and heat-stress deciles, to judge a day against the local normal.
           </dd>
         </div>
         <div>
-          <dt>psu_koppenGeiger<small>cluster × period</small></dt>
+          <dt>psu_koppenGeiger<small>cluster × period<br>open on Zenodo</small></dt>
           <dd>Köppen-Geiger climate zone at the cluster point and across its buffer, for four 30-year periods from 1901
             to 2020.</dd>
         </div>
         <div>
-          <dt>psu_metadata<br>survey_metadata<small>cluster, survey</small></dt>
-          <dd>Coordinates, urban/rural status and administrative codes for every cluster, plus survey-level information.
-          </dd>
+          <dt>psu_index<small>cluster<br>open on Zenodo</small></dt>
+          <dd>One row per cluster with <code>DHSID</code>, <code>SurveyId</code> and the DHS cluster number, to join
+            the data onto DHS recode files. No coordinates are distributed: cluster locations come with the DHS GPS
+            datasets.</dd>
         </div>
       </dl>
     </section>
@@ -3624,12 +3633,12 @@
         birth.</figcaption>
       <dl class="tables">
         <div>
-          <dt>br_mob_&lt;var&gt;<small>birth × month · 9.2 M births</small></dt>
+          <dt>br_mob_&lt;var&gt;<small>birth × month<br>9.2 M births</small></dt>
           <dd>Mean exposure in the month of birth (month 0) and each of the 12 calendar months before it. Uses the month
             of birth, recorded for almost every child.</dd>
         </div>
         <div>
-          <dt>br_dob_&lt;var&gt;<small>birth × week · 3.5 M births</small></dt>
+          <dt>br_dob_&lt;var&gt;<small>birth × week<br>3.5 M births</small></dt>
           <dd>Mean exposure in the week of birth (week 0) and each of the 52 weeks before it, from the exact date of
             birth, for the recent surveys that record it (41 countries).</dd>
         </div>
@@ -3641,39 +3650,70 @@
       </dl>
       <p style="margin-top:18px">Births are kept only when their whole pre-birth window lies within a
         variable's years, so PM2.5, for instance, covers births from 2001 to 2021.</p>
+      <p>These tables are built from DHS birth histories, so they are not on Zenodo. Compute them with the R
+        package from the open cluster data and your own DHS birth recode, or request the project's tables
+        (see <a href="#access">Access</a>).</p>
     </section>
 
     <section id="access">
       <h2>Access</h2>
-      <p>The database is currently hosted for project researchers, and a public release (for
-        example on Zenodo) is being assessed. To use it:</p>
-      <ol class="steps">
-        <li><b>Get DHS authorisation.</b> The tables are keyed to DHS clusters and births, so you need
-          approved access to the relevant surveys and their GPS datasets from
-          <a href="https://dhsprogram.com/data/new-user-registration.cfm">The DHS Program</a>.
-        </li>
-        <li><b>Get in touch.</b> <a href="https://github.com/edarin/dhs-geolink/issues">Open an issue</a>
-          describing your project and the countries and variables you need.</li>
-        <li><b>Or rebuild it.</b> All code is open source under the MIT licence; with DHS and
-          Copernicus accounts you can reproduce or extend the database yourself.</li>
-      </ol>
-      <p>The Parquet files can be read from R, Python or any Parquet-aware tool. In R, with the
-        package helpers:</p>
-      <pre><code>db &lt;- connect_dhs_geolink_db()        <span class="c"># each table becomes a duckdb view</span>
+      <p>The data come in three tiers. None of them contain cluster coordinates or survey responses: to
+        link them to households, women or births you need DHS recode data, which
+        <a href="https://dhsprogram.com/data/new-user-registration.cfm">The DHS Program</a> releases to
+        registered users.
+      </p>
+      <p class="note"><b>Status:</b> the Zenodo records are being prepared and are not public yet.</p>
+      <dl class="tables">
+        <div>
+          <dt>Open on Zenodo<small>CC BY 4.0</small></dt>
+          <dd>The cluster-level data: daily temperature, rainfall, UTCI, PM2.5 and AOD, Köppen-Geiger classes and
+            the cluster index, one record per table and one file per country, in the
+            <a href="https://zenodo.org/communities/dhs-geolink/">dhs-geolink Zenodo community</a>.
+          </dd>
+        </div>
+        <div>
+          <dt>Compute with the package<small>from the open files</small></dt>
+          <dd>Cluster climatologies, and pre-birth exposures (monthly, weekly, binned) from your own copy of the DHS
+            birth recode. These functions are being added to the <code>dhsgeolink</code> R package and use the same
+            queries as the project's tables; until then the method is in the
+            <a href="https://github.com/edarin/dhs-geolink/tree/main/scripts/03_extract_summarise">pipeline
+              scripts</a>.
+          </dd>
+        </div>
+        <div>
+          <dt>On request<small>DHS authorisation needed</small></dt>
+          <dd>The project's ready-made birth-level tables: monthly and weekly exposure and the temperature and
+            heat-stress bins. They derive from DHS microdata, so they are shared only with researchers authorised
+            by The DHS Program for the surveys concerned.
+            <a href="https://github.com/edarin/dhs-geolink/issues">Open an issue</a> giving your DHS project
+            title and the countries, variables and tables you need.
+          </dd>
+        </div>
+      </dl>
+      <p style="margin-top:18px">The Parquet files can be read from R, Python or any Parquet-aware tool. In R:</p>
+      <pre><code>remotes::install_github("edarin/dhs-geolink")
+library(dhsgeolink)
+library(dplyr)
 
-tbl(db, "br_mob_t2m") |&gt;
+dhs_geolink_download(c("psu_index", "era5_t2m"),   <span class="c"># only the countries you need</span>
+                     dest = "~/data/dhs-geolink", countries = c("KE", "UG"))
+con &lt;- connect_dhs_geolink_db("~/data/dhs-geolink")  <span class="c"># each table becomes a duckdb view</span>
+
+tbl(con, "psu_era5_t2m") |&gt;
   filter(stat == "max") |&gt;
   mutate(t_max_c = value - 273.15) |&gt;
   collect()</code></pre>
+      <p>To rebuild or extend the database from the sources, the full pipeline is open source under the MIT licence;
+        it needs DHS and Copernicus accounts.</p>
       <p>If you use the data, please cite The DHS Program, the Copernicus Climate Change Service
-        (ERA5-Land and UTCI), LGHAP and Beck et al. (2023), along with this repository.</p>
+        (ERA5-Land and UTCI), LGHAP and Beck et al. (2023), along with this dataset.</p>
     </section>
 
   </main>
 
   <div class="wide">
     <footer>DHS-GeoLink is developed within <b>SEXRATIO</b>, an ERC Consolidator Grant project funded by the European
-      Research Council. · Code under MIT licence · <a
+      Research Council. Code under MIT licence: <a
         href="https://github.com/edarin/dhs-geolink">github.com/edarin/dhs-geolink</a></footer>
   </div>
 

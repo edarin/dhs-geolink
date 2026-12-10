@@ -20,6 +20,58 @@ The repository holds two things:
 - **The `dhsgeolink` R package** (`DESCRIPTION`, `R/`, `man/`, `tests/`, `inst/`): for data users. It downloads the data from Zenodo (`dhs_geolink_download()`) and queries it with DuckDB (`connect_dhs_geolink_db()`). Install with `remotes::install_github("edarin/dhs-geolink")`.
 - **The pipeline** (`scripts/`): rebuilds the data from the sources. Its helpers are in `scripts/R/`; each script starts with `source(here::here("scripts/R/setup.R"))`, which attaches the packages in `requirements.R` and loads the package from this repo with `devtools::load_all()`.
 
+## Data availability
+
+The data come in three tiers: open cluster-level files on Zenodo, derived tables you compute yourself with the package, and birth-level tables available from the project on request. All of them hold DHS cluster identifiers but no coordinates and no survey responses. To link them to individuals or households you need DHS recode data, which The DHS Program releases to [registered users](https://dhsprogram.com/data/new-user-registration.cfm).
+
+> **Status:** the Zenodo records are still being prepared and are not public yet. `dhs_geolink_download()` will work once they are published.
+
+### 1. Open on Zenodo
+
+The cluster-level tables are published openly under CC BY 4.0 in the [`dhs-geolink` Zenodo community](https://zenodo.org/communities/dhs-geolink), one record per table. Download them with `dhs_geolink_download()` and query them with `connect_dhs_geolink_db()`. `dhs_geolink_records()` lists the records.
+
+| Record | Table | Contents |
+|---|---|---|
+| `psu_index` | `psu_index` | One row per cluster: `DHSID`, `SurveyId`, `file_source`, `DHSCLUST`. Always download it: you need it to join DHS recode data (`SurveyId` + `v001 = DHSCLUST`). |
+| `era5_t2m` | `psu_era5_t2m` | Daily 2 m air temperature (mean/min/max), ERA5-Land, 1980–2025, Kelvin |
+| `era5_tp` | `psu_era5_tp` | Daily total precipitation (mean/min/max of hourly values), ERA5-Land, 1980–2025, metres |
+| `era5_utci` | `psu_era5_utci` | Daily Universal Thermal Climate Index (mean/min/max), 1980–2025, Kelvin |
+| `lghap_pm25` | `psu_lghap_pm25` | Daily PM2.5, LGHAP, 2000–2021, µg/m³ |
+| `lghap_aod` | `psu_lghap_aod` | Daily aerosol optical depth, LGHAP, 2000–2024 |
+| `koppen_geiger` | `psu_koppenGeiger` | Köppen-Geiger class per cluster and 30-year period, 1901–2020, plus `koppenGeiger_metadata` (class names and colours) |
+
+The time series records hold one parquet file per DHS country code (`<VAR>_<CC>.parquet`, 62 countries), so you can download only the countries you need (`countries = c("KE", "UG")`); the full set is about 135 GB. The Zenodo files match the warehouse tables described below, except that `value` is stored as 32-bit float and `date` as `DATE`, sorted by `DHSID`, `stat`, `date` (see [scripts/04_export/zenodo_export.R](scripts/04_export/zenodo_export.R)).
+
+``` r
+remotes::install_github("edarin/dhs-geolink")
+library(dhsgeolink)
+
+dhs_geolink_download(c("psu_index", "era5_t2m"),
+                     dest = "~/data/dhs-geolink", countries = c("KE", "UG"))
+con <- connect_dhs_geolink_db("~/data/dhs-geolink")
+dplyr::tbl(con, "psu_era5_t2m")
+```
+
+### 2. Compute with the `dhsgeolink` package
+
+These tables are not on Zenodo because you can derive them from the open files:
+
+- **Cluster climatologies** (`psu_t2m_climatology`, `psu_utci_climatology`): each cluster's 1980–2010 decile thresholds, from the daily T2M and UTCI tables.
+- **Birth-level exposure** (`br_mob_<var>`, `br_dob_<var>`) and **binned exposure** (`br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`): from the daily tables plus your own copy of the DHS birth recode (BR), linked to clusters through `psu_index`. Monthly windows use the month of birth (`b3`); weekly windows use the exact date of birth (`b18`), recorded only in recent surveys. The absolute bin cutoffs are exported as `bin_variables`.
+
+Functions that compute these from a Zenodo download are being added to the package. They will run the same queries as the pipeline, so the results match the project's tables. Until then, the method is in [scripts/03_extract_summarise/](scripts/03_extract_summarise/) and described in the birth exposure sections below.
+
+### 3. On request from the project
+
+The birth-level tables built by the project (`br_mob_<var>`, `br_dob_<var>`, `br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`, with the week 0 / month 0 and eligibility rules described below) are derived from DHS birth-history microdata, so they are not released openly. Researchers who are registered with The DHS Program and authorised to use the recode and GPS datasets of the surveys they need can request them: [open an issue](https://github.com/edarin/dhs-geolink/issues) giving your DHS project title and the countries, variables and tables (weekly/monthly, mean/binned) you need.
+
+### Not distributed
+
+- `psu_metadata` (cluster coordinates, urban/rural, admin codes) and the grid-point maps: these contain DHS GPS coordinates, which only The DHS Program can distribute. Get the GPS datasets from DHS directly.
+- `br_dhs`, `br_dhs_dob`: copies of DHS birth recode data.
+- `survey_metadata`: the DHS GPS file listing, public through the DHS API and not needed to join (`psu_index` has `SurveyId` and `file_source`).
+- `psu_koppenGeiger_frac` and the UTCI grid coverage diagnostics: internal checks.
+
 ## Workflow structure
 
 Three script layers aligned to the workflow: download source data, build it into the `dhs_geolink_db` parquet warehouse, then extract/summarise from that warehouse.
@@ -73,7 +125,7 @@ dhs-geolink/
 
 ## Database: `dhs_geolink_db`
 
-`dhs_geolink_db` is a folder of parquet files. duckdb queries the files directly, and `connect_dhs_geolink_db()` (R/connect.R) registers each one as a SQL view so it can be queried with dbplyr (see [example_query_db.R](scripts/03_extract_summarise/example_query_db.R)).
+`dhs_geolink_db` is a folder of parquet files. duckdb queries the files directly, and `connect_dhs_geolink_db()` (R/connect.R) registers each one as a SQL view so it can be queried with dbplyr (see [example_query_db.R](scripts/03_extract_summarise/example_query_db.R)). This section describes the project's full warehouse; only part of it is on Zenodo (see [Data availability](#data-availability)).
 
 **Three kinds of tables:** - DHS metadata: `psu_metadata`: one row per DHS cluster (join key: `DHSID` + `SurveyId`). Has cluster coordinates, urban/rural classification, and admin codes. `survey_metadata`: one row per DHS survey (join key: `SurveyId`). - Cluster-level exposure tables (`psu_era5_t2m`, `psu_era5_tp`, `psu_era5_utci`, `psu_lghap_pm25`, `psu_lghap_aod`): long format, one row per cluster x day x stat (`mean`/`min`/`max`), joined to clusters on `DHSID`. Each is stored as one parquet file per DHS country code (e.g. `psu_era5_t2m/T2M_AL.parquet`). Alongside them sit the static/derived cluster tables `psu_koppenGeiger`, `psu_koppenGeiger_frac` (Köppen-Geiger class, see below) and `psu_t2m_climatology`, `psu_utci_climatology` (1980-2010 decile thresholds per cluster x stat). - Birth-level exposure tables, one row per birth (`SurveyId` + `caseid` + `bord`, plus `DHSID`) x pre-birth period x stat, stored as one parquet file per DHS country code: - `br_dob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 52 weekly means before the exact date of birth (`b18`), plus week 0 (the birth week), for births in `br_dhs_dob` only. See [Birth exposure linkage by week](#birth-exposure-linkage-by-week-br_dob_variable). - `br_mob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 12 monthly means before the month of birth (`b3`), plus month 0 (the birth month), for all births in `br_dhs`. See [Birth exposure linkage by month](#birth-exposure-linkage-by-month-br_mob_variable). - `br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`: number of days per week/month falling in each absolute or relative temperature bin. See [Binned temperature exposure linkage](#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins).
 
