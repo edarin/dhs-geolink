@@ -3,15 +3,15 @@
 Builds `dhs_geolink_db`, the parquet warehouse queried in
 [03_extract_summarise](../03_extract_summarise/). Run in order:
 
-1. **01_write_dhs_parquet.R** — writes `psu_metadata.parquet` (DHS clusters) and
+1. **01_write_dhs_parquet.R**: writes `psu_metadata.parquet` (DHS clusters) and
    `survey_metadata.parquet` from the cleaned DHS GPS/survey files.
-2. **02_insert_era5.R** — joins the per-gridpoint ERA5-Land timeseries downloaded by
+2. **02_insert_era5.R**: joins the per-gridpoint ERA5-Land timeseries downloaded by
    [`scripts/01_download/ECMWF.R`](../01_download/ECMWF.R) to DHS clusters and writes
    `psu_era5_t2m/T2M_<CC>.parquet` and `psu_era5_tp/TP_<CC>.parquet` (daily mean/min/max per cluster).
-3. **03_insert_lghap.R** — concatenates the monthly per-country files produced by
+3. **03_insert_lghap.R**: concatenates the monthly per-country files produced by
    [`scripts/01_download/LGHAP.R`](../01_download/LGHAP.R) into
    `psu_lghap_pm25/PM25_<CC>.parquet` and `psu_lghap_aod/AOD_<CC>.parquet`.
-4. **04_insert_climatology.R** — for one variable (T2M by default, or
+4. **04_insert_climatology.R**: for one variable (T2M by default, or
    `Rscript 04_insert_climatology.R utci`; see `bin_variables` in [`R/bins.R`](../../R/bins.R)) reads
    `era5_<var>/<VAR>_<CC>.parquet` (must already exist, from step 2) and writes
    `<var>_climatology/<VAR>_climatology_<CC>.parquet`: per cluster
@@ -20,7 +20,7 @@ Builds `dhs_geolink_db`, the parquet warehouse queried in
    metric in `scripts/03_extract_summarise/insert_br_dob_bins.R` and
    `insert_br_mob_bins.R`.
 
-5. **05_insert_koppen_geiger.R** — classifies every cluster in `psu_metadata` with the
+5. **05_insert_koppen_geiger.R**: classifies every cluster in `psu_metadata` with the
    Köppen-Geiger maps from [`scripts/01_download/KoppenGeiger.R`](../01_download/KoppenGeiger.R).
    Being a static categorical raster, it is extracted here directly (no per-date staging): per
    cluster buffer and period, the class at the point, the majority class, and every class's land
@@ -30,7 +30,7 @@ Builds `dhs_geolink_db`, the parquet warehouse queried in
    The extraction logic is generic for any categorical raster
    ([`scripts/R/extract_categorical.R`](../R/extract_categorical.R)).
 
-Scripts 02-04 only join/aggregate — they don't download or extract source data; run the matching
+Scripts 02-04 only join/aggregate: they don't download or extract source data; run the matching
 script in `01_download/` first (04 only needs 02's output). All are resumable: they check what's
 already written per country/date and skip work that's done, so re-running after a partial or
 failed run is safe.
