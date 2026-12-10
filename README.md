@@ -3,7 +3,7 @@
 Project name: **DHS-GeoLink**.\
 R package identifier: **dhsgeolink**.
 
-*Last updated 2026-12-03*
+*Last updated 2026-12-10*
 
 **Project page for data users: <https://edarin.github.io/dhs-geolink/>**. It gives an overview of the database, its coverage and how to access it.
 
