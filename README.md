@@ -15,10 +15,10 @@ Develop linkage between DHS clusters and ERA5, LGHAP (air pollutants), UTCI data
 
 ## Package structure
 
-The repository holds two things:
+The repository holds two workflows:
 
-- **The `dhsgeolink` R package** (`DESCRIPTION`, `R/`, `man/`, `tests/`, `inst/`): for data users. It downloads the data from Zenodo (`dhs_geolink_download()`) and queries it with DuckDB (`connect_dhs_geolink_db()`). Install with `remotes::install_github("edarin/dhs-geolink")`.
-- **The pipeline** (`scripts/`): rebuilds the data from the sources. Its helpers are in `scripts/R/`; each script starts with `source(here::here("scripts/R/setup.R"))`, which attaches the packages in `requirements.R` and loads the package from this repo with `devtools::load_all()`.
+- **The `dhsgeolink` R package** (`DESCRIPTION`, `R/`, `man/`, `tests/`, `inst/`): for handling cluster-level exposure data. It downloads the data from Zenodo (`dhs_geolink_download()`) and provides helpers to derive individual exposure timeseries. Install with `remotes::install_github("edarin/dhs-geolink")`.
+- **The processing pipeline** (`scripts/`): rebuilds the cluster-level data from the sources. Its helpers are in `scripts/R/`.
 
 ## Data availability
 
@@ -40,7 +40,7 @@ The cluster-level tables are published openly under CC BY 4.0 in the [`dhs-geoli
 | `lghap_aod` | `psu_lghap_aod` | Daily aerosol optical depth, LGHAP, 2000–2024 |
 | `koppen_geiger` | `psu_koppenGeiger` | Köppen-Geiger class per cluster and 30-year period, 1901–2020, plus `koppenGeiger_metadata` (class names and colours) |
 
-The time series records hold one parquet file per DHS country code (`<VAR>_<CC>.parquet`, 62 countries), so you can download only the countries you need (`countries = c("KE", "UG")`); the full set is about 135 GB. The Zenodo files match the warehouse tables described below, except that `value` is stored as 32-bit float and `date` as `DATE`, sorted by `DHSID`, `stat`, `date` (see [scripts/04_export/zenodo_export.R](scripts/04_export/zenodo_export.R)).
+The time series records hold one parquet file per DHS country code (`<VAR>_<CC>.parquet`, 62 countries), so you can download only the countries you need (`countries = c("KE", "UG")`); the full set is about 135 GB. The Zenodo files match the warehouse tables described below.
 
 ``` r
 remotes::install_github("edarin/dhs-geolink")
@@ -127,7 +127,10 @@ dhs-geolink/
 
 `dhs_geolink_db` is a folder of parquet files. duckdb queries the files directly, and `connect_dhs_geolink_db()` (R/connect.R) registers each one as a SQL view so it can be queried with dbplyr (see [example_query_db.R](scripts/03_extract_summarise/example_query_db.R)). This section describes the project's full warehouse; only part of it is on Zenodo (see [Data availability](#data-availability)).
 
-**Three kinds of tables:** - DHS metadata: `psu_metadata`: one row per DHS cluster (join key: `DHSID` + `SurveyId`). Has cluster coordinates, urban/rural classification, and admin codes. `survey_metadata`: one row per DHS survey (join key: `SurveyId`). - Cluster-level exposure tables (`psu_era5_t2m`, `psu_era5_tp`, `psu_era5_utci`, `psu_lghap_pm25`, `psu_lghap_aod`): long format, one row per cluster x day x stat (`mean`/`min`/`max`), joined to clusters on `DHSID`. Each is stored as one parquet file per DHS country code (e.g. `psu_era5_t2m/T2M_AL.parquet`). Alongside them sit the static/derived cluster tables `psu_koppenGeiger`, `psu_koppenGeiger_frac` (Köppen-Geiger class, see below) and `psu_t2m_climatology`, `psu_utci_climatology` (1980-2010 decile thresholds per cluster x stat). - Birth-level exposure tables, one row per birth (`SurveyId` + `caseid` + `bord`, plus `DHSID`) x pre-birth period x stat, stored as one parquet file per DHS country code: - `br_dob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 52 weekly means before the exact date of birth (`b18`), plus week 0 (the birth week), for births in `br_dhs_dob` only. See [Birth exposure linkage by week](#birth-exposure-linkage-by-week-br_dob_variable). - `br_mob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 12 monthly means before the month of birth (`b3`), plus month 0 (the birth month), for all births in `br_dhs`. See [Birth exposure linkage by month](#birth-exposure-linkage-by-month-br_mob_variable). - `br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`: number of days per week/month falling in each absolute or relative temperature bin. See [Binned temperature exposure linkage](#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins).
+**Three types of tables:** 
+- DHS metadata: `psu_metadata`: one row per DHS cluster (join key: `DHSID` + `SurveyId`). Has cluster coordinates, urban/rural classification, and admin codes. `survey_metadata`: one row per DHS survey (join key: `SurveyId`).
+- Cluster-level exposure tables (`psu_era5_t2m`, `psu_era5_tp`, `psu_era5_utci`, `psu_lghap_pm25`, `psu_lghap_aod`): long format, one row per cluster x day x stat (`mean`/`min`/`max`), joined to clusters on `DHSID`. Each is stored as one parquet file per DHS country code (e.g. `psu_era5_t2m/T2M_AL.parquet`). Alongside them sit the static/derived cluster tables `psu_koppenGeiger`, `psu_koppenGeiger_frac` (Köppen-Geiger class, see below) and `psu_t2m_climatology`, `psu_utci_climatology` (1980-2010 decile thresholds per cluster x stat).
+- Birth-level exposure tables, one row per birth (`SurveyId` + `caseid` + `bord`, plus `DHSID`) x pre-birth period x stat, stored as one parquet file per DHS country code: - `br_dob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 52 weekly means before the exact date of birth (`b18`), plus week 0 (the birth week), for births in `br_dhs_dob` only. See [Birth exposure linkage by week](#birth-exposure-linkage-by-week-br_dob_variable). - `br_mob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 12 monthly means before the month of birth (`b3`), plus month 0 (the birth month), for all births in `br_dhs`. See [Birth exposure linkage by month](#birth-exposure-linkage-by-month-br_mob_variable). - `br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`: number of days per week/month falling in each absolute or relative temperature bin. See [Binned temperature exposure linkage](#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins).
 
 ## Cluster-level exposure tables (`psu_<variable>`)
 
