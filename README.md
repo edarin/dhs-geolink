@@ -66,7 +66,7 @@ The cluster-level tables are published openly under CC BY 4.0 in the [`dhs-geoli
 | `lghap_aod` | `psu_lghap_aod` | Daily aerosol optical depth, LGHAP, 2000–2024 |
 | `koppen_geiger` | `psu_koppenGeiger` | Köppen-Geiger class per cluster and 30-year period, 1901–2020, plus `koppenGeiger_metadata` (class names and colours) |
 
-The time series records hold one parquet file per DHS country code (`<VAR>_<CC>.parquet`, 62 countries), so you can download only the countries you need (`countries = c("KE", "UG")`); the full set is about 135 GB. The Zenodo files match the tables described under [Tables](#tables), except that `value` is stored as 32-bit float and `date` as `DATE`.
+The time series records hold one parquet file per DHS country code (`<VAR>_<CC>.parquet`, 62 countries), so you can download only the countries you need (`countries = c("KE", "UG")`); the full set is about 135 GB. The Zenodo files match the tables described under [Tables](#tables-description), except that `value` is stored as 32-bit float and `date` as `DATE`.
 
 ### 2. Compute with the `dhsgeolink` package
 
