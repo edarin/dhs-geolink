@@ -24,7 +24,7 @@
 # doesn't benefit from sort order. date is what's actually filtered on
 # (`filter(year == 2020)`), so it's what benefits from row-group pruning.
 
-source(here::here("R/setup.R"))
+source(here::here("scripts/R/setup.R"))
 load_env()
 
 # One-off re-run to rebuild only the countries whose monthly files were just

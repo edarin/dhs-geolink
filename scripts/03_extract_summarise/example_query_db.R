@@ -16,19 +16,22 @@
 #   - lghap_AOD:       daily AOD stats per cluster           (join key: DHSID)
 #   - br_dob:          one row per birth with an exact date of birth (b18),
 #                        the maternal/child covariates from BR              (join key: SurveyId, caseid, bord; DHSCLUST -> psu_metadata)
-#   - br_dob_pm25:     52 pre-birth weekly PM2.5 stats per birth
+#   - br_dob_pm25:     52 pre-birth weekly PM2.5 stats per birth, plus
+#                        week 0 (birth day + 6 days after; absent when the
+#                        data doesn't cover all 7 days - week >= 1 gives the
+#                        pre-birth window only)
 #                        (join key: SurveyId, caseid, bord -> birth;
 #                         DHSID -> cluster/psu_metadata)
-#   - br_dob_t2m:      52 pre-birth weekly temperature stats per birth
-#                        (same join keys as br_dob_pm25)
+#   - br_dob_t2m:      52 pre-birth weekly temperature stats per birth,
+#                        plus week 0 (same rule and join keys as br_dob_pm25)
 
-source(here::here("R/setup.R"))
+source(here::here("scripts/R/setup.R"))
 load_env()
 library(duckdb)
 library(DBI)
 library(dbplyr)
 
-# connect_dhs_geolink_db() (defined in R/setup.R) opens a duckdb connection
+# connect_dhs_geolink_db() (R/connect.R) opens a duckdb connection
 # and registers every table below as a SQL view in one go.
 con <- connect_dhs_geolink_db(
   db_dir = file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
@@ -178,7 +181,8 @@ if (all(c("psu_lghap_pm25", "psu_lghap_aod") %in% available)) {
 }
 
 # ── 8. Pre-birth weekly PM2.5 exposure for one survey's births ──────────────
-#      br_dob_pm25 is already long (one row per birth x week x stat) - no
+#      br_dob_pm25 is already long (one row per birth x week x stat, week
+#      0-52, where week 0 is the birth week and 1-52 precede birth) - no
 #      join needed to see it, but note it only covers births with an exact
 #      Century Day Code of birth (b18), i.e. the countries/surveys listed in
 #      br_dhs_dob (see scripts/01_download/DHS_br.R and

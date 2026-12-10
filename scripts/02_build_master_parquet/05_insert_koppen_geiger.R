@@ -1,8 +1,8 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
-source(here::here("R/daily_master_template.R"))
-source(here::here("R/extract_categorical.R"))
-source(here::here("R/koppen_geiger.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/daily_master_template.R"))
+source(here::here("scripts/R/extract_categorical.R"))
+source(here::here("scripts/R/koppen_geiger.R"))
 load_env()
 
 # Classifies every DHS cluster in psu_metadata with the Beck et al. (2023)

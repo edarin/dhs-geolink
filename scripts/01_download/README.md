@@ -26,7 +26,7 @@ Scripts to download source inputs into local staging files (`DATA_IN_FOLDER`/`DA
   publishes, and unzips the requested layers (historical periods by default) plus `legend.txt`
   into `Koppen-Geiger/extracted/`. Cluster classification is
   [`02_build_master_parquet/05_insert_koppen_geiger.R`](../02_build_master_parquet/05_insert_koppen_geiger.R).
-  The download helpers are generic ([`R/url_download.R`](../../R/url_download.R):
+  The download helpers are generic ([`scripts/R/url_download.R`](../R/url_download.R):
   `url_download()`, `figshare_files()`).
 
 Each script gates its stages behind boolean flags near the top (`download`, `extract`, `check`,

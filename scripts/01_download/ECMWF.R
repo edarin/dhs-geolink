@@ -1,6 +1,6 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
-source(here::here("R/ecmw_download.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/ecmw_download.R"))
 load_env()
 
 create_map_cluster_grid <- F
@@ -23,7 +23,7 @@ check <- T
 # 0.25-degree grid, at DHS cluster locations. Same request shape as ERA5-Land
 # timeseries, just a different dataset_short_name/variable/grid resolution.
 #
-# Buffer logic (mirrors buffer_psu from R/daily_master_template.R):
+# Buffer logic (mirrors buffer_psu from scripts/R/daily_master_template.R):
 #   Urban clusters -> 2 km buffer  -> typically 1 grid point
 #   Rural clusters -> 10 km buffer -> typically 1-5 grid points
 # All grid points within the buffer are requested; their time series are averaged

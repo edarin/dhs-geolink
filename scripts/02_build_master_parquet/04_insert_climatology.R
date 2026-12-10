@@ -1,10 +1,10 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
-source(here::here("R/bin_config.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/bin_args.R"))
 load_env()
 
 # Builds a per-cluster climatology reference table for one variable (T2M or
-# UTCI, see R/bin_config.R): for every (DHSID, file_source, stat) in its
+# UTCI, see bin_variables in R/bins.R): for every (DHSID, file_source, stat) in its
 # source table (era5_t2m / era5_utci), the 9 decile cutoffs (p10..p90) of
 # the daily-value distribution over a fixed 1980-2010 reference period.
 # Variable is the first CLI argument (default T2M):

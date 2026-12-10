@@ -1,0 +1,15 @@
+^scripts$
+^docs$
+^logs$
+^renv$
+^renv\.lock$
+^requirements\.R$
+^\.env.*$
+^rdhs\.json$
+^todo\.md$
+^.*\.code-workspace$
+^bad_grid_points_map\.html$
+^.*_overview_table\.md$
+^\.vscode$
+^\.claude$
+^LICENSE\.md$

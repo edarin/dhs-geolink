@@ -10,8 +10,8 @@ countries_filter <- c("ET", "NP")
 
 #
 
-source(here::here("R/setup.R"))
-source(here::here("R/dhs_calendar_conversion.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/dhs_calendar_conversion.R"))
 load_env()
 
 # Configure rdhs
@@ -224,7 +224,7 @@ br_all <- br_all[!is.na(DHS_CountryCode), ]
 # calendar rather than Gregorian for every historical survey from these two
 # countries - not just the (newest, per country) surveys that happen to
 # also carry an exact day of birth. Recompute both using the
-# calendar-specific conversions in R/dhs_calendar_conversion.R (see that
+# calendar-specific conversions in scripts/R/dhs_calendar_conversion.R (see that
 # file's header for how this was derived and validated). This is done
 # per-survey rather than per-country since a country can have some surveys
 # already in Gregorian (e.g. ET2024DHS) and older ones that aren't.
@@ -374,9 +374,6 @@ dob_table_end <- "<!-- dob_overview_table:end -->"
 dob_start_idx <- match(dob_table_start, readme_lines)
 dob_end_idx <- match(dob_table_end, readme_lines)
 
-if (
-  !is.na(dob_start_idx) && !is.na(dob_end_idx) && dob_end_idx > dob_start_idx
-) {
 if (
   !is.na(dob_start_idx) && !is.na(dob_end_idx) && dob_end_idx > dob_start_idx
 ) {

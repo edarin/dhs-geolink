@@ -362,6 +362,8 @@ overview_rows <- lapply(names(exposure_sources), function(v) {
   # A country's output file can be a 0-byte stub if a previous run errored or
   # was interrupted mid-COPY; exclude those from the count rather than let
   # read_parquet() fail on the whole variable.
+  # Countries/clusters/births are counted only where the exposure value is
+  # non-missing, so the table reflects data actually available.
   empty <- files[file.size(files) == 0]
   if (length(empty) > 0) {
     message(sprintf(
@@ -384,15 +386,17 @@ overview_rows <- lapply(names(exposure_sources), function(v) {
     con,
     sprintf(
       "SELECT
+         COUNT(DISTINCT LEFT(SurveyId, 2)) AS n_countries,
          COUNT(DISTINCT DHSID) AS n_clusters,
          COUNT(DISTINCT (SurveyId, caseid, bord)) AS n_births
-       FROM read_parquet([%s])",
+       FROM read_parquet([%s])
+       WHERE value IS NOT NULL",
       paste(sprintf("'%s'", files), collapse = ", ")
     )
   )
   data.frame(
     variable = v,
-    n_countries = length(files),
+    n_countries = stats$n_countries,
     n_clusters = stats$n_clusters,
     n_births = stats$n_births
   )
@@ -403,7 +407,7 @@ DBI::dbDisconnect(con, shutdown = TRUE)
 overview <- do.call(rbind, overview_rows)
 
 overview_lines <- c(
-  "| Variable | Countries processed | Clusters | Births |",
+  "| Variable | Countries | Clusters | Births |",
   "| --- | ---: | ---: | ---: |"
 )
 for (i in seq_len(nrow(overview))) {

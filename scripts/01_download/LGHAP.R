@@ -9,9 +9,9 @@
 # Joining those monthly files into the lghap_pm25/lghap_aod master parquet
 # tables is scripts/02_build_master_parquet/03_insert_lghap.R.
 
-source(here::here("R/setup.R"))
-source(here::here("R/lghap_download.R"))
-source(here::here("R/daily_master_template.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/lghap_download.R"))
+source(here::here("scripts/R/daily_master_template.R"))
 
 load_env()
 

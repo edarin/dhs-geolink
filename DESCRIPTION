@@ -1,16 +1,41 @@
 Package: dhsgeolink
 Type: Package
-Title: Link DHS Clusters with Daily Contextual Covariates
-Version: 0.0.0.9000
-Authors@R:
-    person(given = "Edarin", family = "Edarin",
-           role = c("aut", "cre"),
-           email = "edarin@users.noreply.github.com")
-Description: Scaffolding for a workflow that links DHS clusters with
-    daily conflict, weather, and pollution covariates and provides
-    monthly aggregation and update helpers.
+Title: Query Daily Environmental Exposures Linked to DHS Clusters
+Version: 0.1.0
+Authors@R: c(
+    person("Edith", "Darin", email = "edarin@users.noreply.github.com",
+           role = c("aut", "cre"), comment = c(ORCID = "0000-0002-8176-092X")),
+    person("Jasmin", "Abdel Ghany", role = "aut",
+           comment = c(ORCID = "0009-0001-3264-5802")),
+    person("Ursula", "Gazeley", role = "aut",
+           comment = c(ORCID = "0000-0003-3309-7411")),
+    person("Joshua", "Wilde", role = "aut",
+           comment = c(ORCID = "0000-0003-3389-2028"))
+    )
+Description: Download and query the dhs-geolink data: daily 2 m air
+    temperature, precipitation and Universal Thermal Climate Index from
+    ERA5-Land, PM2.5 and aerosol optical depth from LGHAP, and the
+    Koppen-Geiger climate class, for every Demographic and Health Surveys
+    (DHS) cluster with GPS data. The data are parquet files published on
+    Zenodo and queried in place with DuckDB.
 License: MIT + file LICENSE
+URL: https://github.com/edarin/dhs-geolink
+BugReports: https://github.com/edarin/dhs-geolink/issues
+Depends: R (>= 4.1)
+Imports:
+    DBI,
+    duckdb,
+    httr2,
+    stats,
+    tools,
+    utils
+Suggests:
+    dbplyr,
+    dplyr,
+    jsonlite,
+    testthat (>= 3.0.0),
+    withr
+Config/testthat/edition: 3
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
-LazyData: true
+RoxygenNote: 8.1.1

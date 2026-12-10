@@ -15,10 +15,10 @@ Develop linkage between DHS clusters and ERA5, LGHAP (air pollutants), UTCI data
 
 ## Package structure
 
-- `DESCRIPTION`: package metadata
-- `NAMESPACE`: exported functions
-- `R/`: package functions
-- `man/`: Rd documentation
+The repository holds two things:
+
+- **The `dhsgeolink` R package** (`DESCRIPTION`, `R/`, `man/`, `tests/`, `inst/`): for data users. It downloads the data from Zenodo (`dhs_geolink_download()`) and queries it with DuckDB (`connect_dhs_geolink_db()`). Install with `remotes::install_github("edarin/dhs-geolink")`.
+- **The pipeline** (`scripts/`): rebuilds the data from the sources. Its helpers are in `scripts/R/`; each script starts with `source(here::here("scripts/R/setup.R"))`, which attaches the packages in `requirements.R` and loads the package from this repo with `devtools::load_all()`.
 
 ## Workflow structure
 
@@ -38,16 +38,24 @@ dhs-geolink/
 │   │   ├── 02_insert_era5.R          # joins ECMWF.R output -> psu_era5_t2m/, psu_era5_tp/
 │   │   ├── 03_insert_lghap.R         # joins LGHAP.R output -> psu_lghap_pm25/, psu_lghap_aod/
 │   │   └── 05_insert_koppen_geiger.R # classifies clusters -> psu_koppenGeiger/, psu_koppenGeiger_frac/
-│   └── 03_extract_summarise/         # see scripts/03_extract_summarise/README.md
-│       └── example_query_db.R        # dbplyr query examples against dhs_geolink_db
-├── R/
-│   ├── setup.R                       # load_env(), connect_dhs_geolink_db(), zip helpers
-│   ├── daily_master_template.R       # buffer_psu(), extract_day()
-│   ├── ecmw_download.R               # ECMWF.R helpers
-│   ├── lghap_download.R              # LGHAP.R helpers
-│   ├── url_download.R                # url_download(), figshare_files()
-│   ├── extract_categorical.R         # class fractions/majority of categorical rasters in buffers
-│   └── koppen_geiger.R               # Köppen-Geiger layers, legend, cluster classification
+│   ├── 03_extract_summarise/         # see scripts/03_extract_summarise/README.md
+│   │   └── example_query_db.R        # dbplyr query examples against dhs_geolink_db
+│   └── R/                            # pipeline-only helpers
+│       ├── setup.R                   # attaches packages, load_all(), load_env(), zip/README helpers
+│       ├── bin_args.R                # bin_variable_from_args()
+│       ├── daily_master_template.R   # buffer_psu(), extract_day()
+│       ├── dhs_calendar_conversion.R # DHS century day/month codes, Ethiopian/Nepali calendars
+│       ├── ecmw_download.R           # ECMWF.R helpers
+│       ├── lghap_download.R          # LGHAP.R helpers
+│       ├── url_download.R            # url_download(), figshare_files()
+│       ├── extract_categorical.R     # class fractions/majority of categorical rasters in buffers
+│       ├── koppen_geiger.R           # Köppen-Geiger layers, legend, cluster classification
+│       ├── sort_parquet.R            # sort_parquet_by_bucket()
+│       └── zenodo_upload.R           # draft Zenodo records from the export
+├── R/                                # the dhsgeolink package
+│   ├── connect.R                     # connect_dhs_geolink_db(), dhs_geolink_dir()
+│   ├── download.R                    # dhs_geolink_download(), dhs_geolink_records()
+│   └── bins.R                        # bin_variables (shared with the pipeline)
 └── dhs_geolink_db/                   # output parquet warehouse, under DATA_OUT_FOLDER
     ├── psu_metadata.parquet
     ├── survey_metadata.parquet
@@ -61,11 +69,11 @@ dhs-geolink/
 
 - Set `DATA_IN_FOLDER` (raw downloads/staging) and `DATA_OUT_FOLDER` (parquet warehouse root), see `.env.example`. For researchers having access to NDPH network, set up `DATA_OUT_FOLDER` as `K:\SEXRATIO\data\out`, drive that you should have mounted first to your Windows session.
 - `02_build_master_parquet/` writes one parquet per DHS country code under `DATA_OUT_FOLDER/dhs_geolink_db/<table>/<VAR>_<CC>.parquet`.
-- `03_extract_summarise/` reads only from `DATA_OUT_FOLDER/dhs_geolink_db` via `connect_dhs_geolink_db()` (R/setup.R), which registers each table as a duckdb/dbplyr view.
+- `03_extract_summarise/` reads only from `DATA_OUT_FOLDER/dhs_geolink_db` via `connect_dhs_geolink_db()` (R/connect.R), which registers each table as a duckdb/dbplyr view.
 
 ## Database: `dhs_geolink_db`
 
-`dhs_geolink_db` is a folder of parquet files. duckdb queries the files directly, and `connect_dhs_geolink_db()` (R/setup.R) registers each one as a SQL view so it can be queried with dbplyr (see [example_query_db.R](scripts/03_extract_summarise/example_query_db.R)).
+`dhs_geolink_db` is a folder of parquet files. duckdb queries the files directly, and `connect_dhs_geolink_db()` (R/connect.R) registers each one as a SQL view so it can be queried with dbplyr (see [example_query_db.R](scripts/03_extract_summarise/example_query_db.R)).
 
 **Three kinds of tables:** - DHS metadata: `psu_metadata`: one row per DHS cluster (join key: `DHSID` + `SurveyId`). Has cluster coordinates, urban/rural classification, and admin codes. `survey_metadata`: one row per DHS survey (join key: `SurveyId`). - Cluster-level exposure tables (`psu_era5_t2m`, `psu_era5_tp`, `psu_era5_utci`, `psu_lghap_pm25`, `psu_lghap_aod`): long format, one row per cluster x day x stat (`mean`/`min`/`max`), joined to clusters on `DHSID`. Each is stored as one parquet file per DHS country code (e.g. `psu_era5_t2m/T2M_AL.parquet`). Alongside them sit the static/derived cluster tables `psu_koppenGeiger`, `psu_koppenGeiger_frac` (Köppen-Geiger class, see below) and `psu_t2m_climatology`, `psu_utci_climatology` (1980-2010 decile thresholds per cluster x stat). - Birth-level exposure tables, one row per birth (`SurveyId` + `caseid` + `bord`, plus `DHSID`) x pre-birth period x stat, stored as one parquet file per DHS country code: - `br_dob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 52 weekly means before the exact date of birth (`b18`), plus week 0 (the birth week), for births in `br_dhs_dob` only. See [Birth exposure linkage by week](#birth-exposure-linkage-by-week-br_dob_variable). - `br_mob_<var>` (`pm25`, `t2m`, `tp`, `utci`): 12 monthly means before the month of birth (`b3`), plus month 0 (the birth month), for all births in `br_dhs`. See [Birth exposure linkage by month](#birth-exposure-linkage-by-month-br_mob_variable). - `br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`: number of days per week/month falling in each absolute or relative temperature bin. See [Binned temperature exposure linkage](#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins).
 
@@ -203,15 +211,13 @@ For each variable, [scripts/03_extract_summarise/insert_br_dob_exposure.R](scrip
 The table below is generated directly from [br_dob_exposure_overview_table.md](br_dob_exposure_overview_table.md) by [scripts/03_extract_summarise/insert_br_dob_exposure.R](scripts/03_extract_summarise/insert_br_dob_exposure.R). AOD has been deliberately not processed as deemed not relevant for the research.
 
 <!-- br_dob_exposure_overview_table:start -->
-
-| Variable | Countries processed | Clusters |    Births |
-|----------|--------------------:|---------:|----------:|
-| PM25     |                  41 |   64,986 | 2,775,487 |
-| AOD      |                   0 |        0 |         0 |
-| T2M      |                  41 |   64,265 | 3,515,804 |
-| TP       |                  41 |   64,265 | 3,515,804 |
-| UTCI     |                  41 |   64,994 | 3,545,068 |
-
+| Variable | Countries | Clusters | Births |
+| --- | ---: | ---: | ---: |
+| PM25 | 41 | 64,924 | 2,773,884 |
+| AOD | 0 | 0 | 0 |
+| T2M | 41 | 64,265 | 3,515,804 |
+| TP | 41 | 64,265 | 3,515,804 |
+| UTCI | 41 | 64,994 | 3,545,068 |
 <!-- br_dob_exposure_overview_table:end -->
 
 ## Birth exposure linkage by month (`br_mob_<variable>`) {#birth-exposure-linkage-by-month-br_mob_variable}
@@ -225,16 +231,20 @@ For each variable, [scripts/03_extract_summarise/insert_br_mob_exposure.R](scrip
 The table below is generated directly from [br_mob_exposure_overview_table.md](br_mob_exposure_overview_table.md) by [scripts/03_extract_summarise/insert_br_mob_exposure.R](scripts/03_extract_summarise/insert_br_mob_exposure.R).
 
 <!-- br_mob_exposure_overview_table:start -->
-
-| Variable | Countries processed | Clusters |    Births |
-|----------|--------------------:|---------:|----------:|
-| PM25     |                  61 |  155,554 | 5,198,888 |
-| AOD      |                   0 |        0 |         0 |
-| T2M      |                  61 |  166,003 | 9,119,535 |
-| TP       |                  61 |  166,003 | 9,119,535 |
-| UTCI     |                  61 |  168,248 | 9,204,821 |
-
+| Variable | Countries | Clusters | Births |
+| --- | ---: | ---: | ---: |
+| PM25 | 59 | 155,093 | 5,188,812 |
+| AOD | 0 | 0 | 0 |
+| T2M | 61 | 166,003 | 9,119,535 |
+| TP | 61 | 166,003 | 9,119,535 |
+| UTCI | 61 | 168,248 | 9,204,821 |
 <!-- br_mob_exposure_overview_table:end -->
+
+**Empty country files in `br_mob_pm25`.** Two country files exist but have no rows, so PM25 has data for only 59 countries (the table counts only countries with non-missing exposure values):
+
+- **Central African Republic (CF):** its only GPS survey is from 1994-95, and PM2.5 coverage starts in 2000. No birth has a full 12-month pre-birth window inside the coverage, so all 16,936 births are dropped as not eligible.
+- **Comoros (KM):** the source PM2.5 data is entirely `NULL` (see [LGHAP](#lghap)). All 6,696 eligible births have no exposure rows, so all are dropped.
+
 
 ## Binned temperature exposure linkage (`br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`) {#binned-temperature-exposure-linkage-br_dobmob_t2m_bins-br_dobmob_utci_bins}
 

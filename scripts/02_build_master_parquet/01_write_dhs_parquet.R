@@ -1,4 +1,4 @@
-source(here::here("R/setup.R"))
+source(here::here("scripts/R/setup.R"))
 load_env()
 db_path <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 dir.create(db_path, showWarnings = FALSE, recursive = TRUE)

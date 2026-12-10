@@ -1,0 +1,8 @@
+record,table,description,zenodo_id,sandbox_id
+psu_index,psu_index,"DHS cluster index (DHSID, SurveyId, file_source, DHSCLUST): needed to join DHS recode data",,
+era5_t2m,psu_era5_t2m,"Daily 2 m air temperature (ERA5-Land), 1980-2025",,
+era5_tp,psu_era5_tp,"Daily total precipitation (ERA5-Land), 1980-2025",,
+era5_utci,psu_era5_utci,"Daily Universal Thermal Climate Index (UTCI), 1980-2025",,
+lghap_pm25,psu_lghap_pm25,"Daily PM2.5 (LGHAP), 2000-2021",,
+lghap_aod,psu_lghap_aod,"Daily aerosol optical depth (LGHAP), 2000-2024",,
+koppen_geiger,psu_koppenGeiger,"Koppen-Geiger climate classification, 1901-2020",,

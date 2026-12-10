@@ -1,7 +1,7 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
-source(here::here("R/url_download.R"))
-source(here::here("R/koppen_geiger.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/url_download.R"))
+source(here::here("scripts/R/koppen_geiger.R"))
 load_env()
 
 # Downloads the Beck et al. (2023) 1-km Koppen-Geiger maps (v2, 1901-2099)

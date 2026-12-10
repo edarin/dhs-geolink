@@ -3,7 +3,7 @@
 Scripts to extract subsets and produce summary outputs from partitioned parquet files.
 
 See [example_query_db.R](example_query_db.R) for how to connect and query these tables with
-dbplyr. `connect_dhs_geolink_db()` (in `R/setup.R`) registers each one as a duckdb view.
+dbplyr. `connect_dhs_geolink_db()` (in `R/connect.R`) registers each one as a duckdb view.
 
 ## Tables available
 

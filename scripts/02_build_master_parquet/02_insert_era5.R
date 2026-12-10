@@ -1,6 +1,6 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
-source(here::here("R/ecmw_download.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/ecmw_download.R"))
 load_env()
 
 # Builds the <prefix>_<variable> master parquet tables (one file per DHS

@@ -12,7 +12,7 @@ Builds `dhs_geolink_db`, the parquet warehouse queried in
    [`scripts/01_download/LGHAP.R`](../01_download/LGHAP.R) into
    `psu_lghap_pm25/PM25_<CC>.parquet` and `psu_lghap_aod/AOD_<CC>.parquet`.
 4. **04_insert_climatology.R** — for one variable (T2M by default, or
-   `Rscript 04_insert_climatology.R utci`; see [`R/bin_config.R`](../../R/bin_config.R)) reads
+   `Rscript 04_insert_climatology.R utci`; see `bin_variables` in [`R/bins.R`](../../R/bins.R)) reads
    `era5_<var>/<VAR>_<CC>.parquet` (must already exist, from step 2) and writes
    `<var>_climatology/<VAR>_climatology_<CC>.parquet`: per cluster
    (`DHSID`+`file_source`) and per `stat` (mean/min/max), the 9 decile cutoffs (p10..p90) of the
@@ -28,7 +28,7 @@ Builds `dhs_geolink_db`, the parquet warehouse queried in
    and `koppenGeiger_metadata.parquet`. Pass country codes to rebuild only those
    (`Rscript 05_insert_koppen_geiger.R AL,NG`); set `overwrite <- TRUE` after adding clusters.
    The extraction logic is generic for any categorical raster
-   ([`R/extract_categorical.R`](../../R/extract_categorical.R)).
+   ([`scripts/R/extract_categorical.R`](../R/extract_categorical.R)).
 
 Scripts 02-04 only join/aggregate — they don't download or extract source data; run the matching
 script in `01_download/` first (04 only needs 02's output). All are resumable: they check what's

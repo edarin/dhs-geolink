@@ -1,0 +1,18 @@
+bibentry(
+  bibtype = "Manual",
+  title = "dhsgeolink: Query Daily Environmental Exposures Linked to DHS Clusters",
+  author = c(
+    person("Edith", "Darin"),
+    person("Jasmin", "Abdel Ghany"),
+    person("Ursula", "Gazeley"),
+    person("Joshua", "Wilde")
+  ),
+  year = "2026",
+  note = paste("R package version", meta$Version),
+  url = "https://github.com/edarin/dhs-geolink",
+  textVersion = paste0(
+    "Darin E, Abdel Ghany J, Gazeley U, Wilde J (2026). ",
+    "dhsgeolink: Query Daily Environmental Exposures Linked to DHS Clusters. ",
+    "R package version ", meta$Version, ". https://github.com/edarin/dhs-geolink"
+  )
+)

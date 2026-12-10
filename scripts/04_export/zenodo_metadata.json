@@ -1,0 +1,137 @@
+{
+  "_comment": "Read by R/zenodo_upload.R. `common` goes on every record; each record adds its title/description (+ optional keywords, related_identifiers); `description_footer` is appended to every description unless the record sets \"footer\": false. Add co-authors and ORCID iDs to creators before uploading to zenodo.org. access_right 'restricted' = files available upon request: Zenodo shows the record publicly and people ask you for file access; access_conditions is shown on that request form. communities: the Zenodo community URL slug (zenodo.org/communities/<slug>), used on both zenodo.org and the sandbox, so it must exist on both. custom: Zenodo 'code' fields (repository URL, programming language from Zenodo's vocabulary, e.g. id 'r').",
+  "common": {
+    "upload_type": "dataset",
+    "creators": [
+      {
+        "name": "Darin, Edith",
+        "affiliation": "University of Oxford",
+        "orcid": "0000-0002-8176-092X"
+      },
+      {
+        "name": "Abdel Ghany, Jasmin",
+        "affiliation": "University of Oxford",
+        "orcid": "0009-0001-3264-5802"
+      },
+      {
+        "name": "Gazeley, Ursula",
+        "affiliation": "University of Oxford",
+        "orcid": "0000-0003-3309-7411"
+      },
+      {
+        "name": "Wilde, Joshua",
+        "affiliation": "University of Oxford",
+        "orcid": "0000-0003-3389-2028"
+      }
+    ],
+    "access_right": "restricted",
+    "access_conditions": "<p>These files link environmental exposures to Demographic and Health Surveys (DHS) cluster identifiers. Access is granted to researchers who are registered with The DHS Program and authorised to use the GPS datasets of the surveys they request. In your request, please state your DHS project title and the email address registered with The DHS Program.</p>",
+    "license": "cc-by-4.0",
+    "language": "eng",
+    "version": "1.0.0",
+    "keywords": [
+      "Demographic and Health Surveys",
+      "DHS",
+      "environmental exposure",
+      "climate",
+      "cluster",
+      "PSU",
+      "parquet"
+    ],
+    "related_identifiers": [
+      {
+        "identifier": "https://github.com/edarin/dhs-geolink",
+        "relation": "isSupplementedBy",
+        "resource_type": "software"
+      }
+    ],
+    "communities": [
+      {
+        "identifier": "dhs-geolink"
+      }
+    ],
+    "custom": {
+      "code:codeRepository": "https://github.com/edarin/dhs-geolink",
+      "code:programmingLanguage": [
+        {
+          "id": "r"
+        }
+      ]
+    }
+  },
+  "description_footer": "<h3>Structure</h3><p>Apache Parquet files, one per DHS country code (<code>&lt;VAR&gt;_&lt;CC&gt;.parquet</code>). Long format: one row per cluster &times; day &times; statistic, with columns <code>country</code>, <code>DHSID</code>, <code>file_source</code> (DHS GPS dataset), <code>date</code>, <code>stat</code> (<code>mean</code>/<code>min</code>/<code>max</code>) and <code>value</code> (32-bit float). Each cluster is buffered (2 km urban, 10 km rural, mirroring the DHS displacement) and source values are averaged over the buffer, weighted by area of overlap.</p><h3>Linking to DHS data</h3><p>No cluster coordinates are included. The companion <em>dhs-geolink: DHS cluster index</em> record holds <code>psu_index.parquet</code> (<code>DHSID</code>, <code>SurveyId</code>, <code>file_source</code>, <code>DHSCLUST</code>): join DHS recode data on <code>SurveyId</code> and <code>v001 = DHSCLUST</code> to obtain <code>DHSID</code>, then join on <code>DHSID</code> and <code>file_source</code>. Do not rebuild <code>DHSID</code> from survey year and cluster number: the year in <code>DHSID</code> follows the GPS file and can differ from the survey year.</p><p>Code, documentation and a query helper (<code>connect_dhs_geolink_db()</code>, which reads these files directly with DuckDB): <a href=\"https://github.com/edarin/dhs-geolink\">github.com/edarin/dhs-geolink</a>.</p>",
+  "records": {
+    "era5_t2m": {
+      "title": "dhs-geolink: daily 2 m air temperature (ERA5-Land) for DHS clusters, 1980-2025",
+      "description": "<p>Daily mean, minimum and maximum 2 m air temperature for every DHS cluster with GPS data (62 countries), 1980-2025, from ERA5-Land hourly time series. Unit: Kelvin (subtract 273.15 for &deg;C).</p><p>Source: ERA5-Land time series, Copernicus Climate Change Service (C3S) Climate Data Store, <a href=\"https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land-timeseries\">cds.climate.copernicus.eu/datasets/reanalysis-era5-land-timeseries</a>. Contains modified Copernicus Climate Change Service information.</p>",
+      "keywords": [
+        "ERA5-Land",
+        "temperature"
+      ]
+    },
+    "era5_tp": {
+      "title": "dhs-geolink: daily total precipitation (ERA5-Land) for DHS clusters, 1980-2025",
+      "description": "<p>Daily mean, minimum and maximum of hourly total precipitation for every DHS cluster with GPS data (62 countries), 1980-2025, from ERA5-Land hourly time series. Unit: metres (per hour).</p><p>Source: ERA5-Land time series, Copernicus Climate Change Service (C3S) Climate Data Store, <a href=\"https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land-timeseries\">cds.climate.copernicus.eu/datasets/reanalysis-era5-land-timeseries</a>. Contains modified Copernicus Climate Change Service information.</p>",
+      "keywords": [
+        "ERA5-Land",
+        "precipitation"
+      ]
+    },
+    "era5_utci": {
+      "title": "dhs-geolink: daily Universal Thermal Climate Index (UTCI) for DHS clusters, 1980-2025",
+      "description": "<p>Daily mean, minimum and maximum Universal Thermal Climate Index for every DHS cluster with GPS data (62 countries), 1980-2025. Unit: Kelvin (subtract 273.15 for &deg;C).</p><p>Source: Thermal comfort indices derived from ERA5 reanalysis, Copernicus Climate Change Service (C3S) Climate Data Store, <a href=\"https://cds.climate.copernicus.eu/datasets/derived-utci-historical\">cds.climate.copernicus.eu/datasets/derived-utci-historical</a>. Contains modified Copernicus Climate Change Service information.</p>",
+      "keywords": [
+        "UTCI",
+        "heat stress",
+        "thermal comfort"
+      ]
+    },
+    "lghap_pm25": {
+      "title": "dhs-geolink: daily PM2.5 (LGHAP) for DHS clusters, 2000-2021",
+      "description": "<p>Daily PM2.5 concentration for every DHS cluster with GPS data (62 countries), 2000-2021. Unit: &micro;g/m&sup3;. The <code>variable</code> column is constant (<code>pm25</code>).</p><p>Source: LGHAP (Long-term Gap-free High-resolution Air Pollutant concentration dataset), <a href=\"https://zenodo.org/communities/ecnu_lghap\">zenodo.org/communities/ecnu_lghap</a>.</p>",
+      "keywords": [
+        "LGHAP",
+        "PM2.5",
+        "air pollution"
+      ]
+    },
+    "lghap_aod": {
+      "title": "dhs-geolink: daily aerosol optical depth (LGHAP) for DHS clusters, 2000-2024",
+      "description": "<p>Daily aerosol optical depth (AOD) for every DHS cluster with GPS data (62 countries), 2000-2024. Unitless. The <code>variable</code> column is constant (<code>aod</code>).</p><p>Source: LGHAP (Long-term Gap-free High-resolution Air Pollutant concentration dataset), <a href=\"https://zenodo.org/communities/ecnu_lghap\">zenodo.org/communities/ecnu_lghap</a>.</p>",
+      "keywords": [
+        "LGHAP",
+        "aerosol optical depth",
+        "air pollution"
+      ]
+    },
+    "psu_index": {
+      "title": "dhs-geolink: DHS cluster index",
+      "footer": false,
+      "description": "<p>Lookup table for the dhs-geolink exposure records: <code>psu_index.parquet</code> has one row per DHS cluster with GPS data (62 countries, 242 surveys) with <code>DHSID</code>, <code>SurveyId</code>, <code>file_source</code> (DHS GPS dataset) and <code>DHSCLUST</code> (= <code>v001</code> in DHS recodes).</p><p>No cluster coordinates are included. To link DHS recode data: join on <code>SurveyId</code> and <code>v001 = DHSCLUST</code> to get <code>DHSID</code>, then join the dhs-geolink exposure records on <code>DHSID</code> and <code>file_source</code>. Do not rebuild <code>DHSID</code> from survey year and cluster number: the year in <code>DHSID</code> follows the GPS file and can differ from the survey year.</p><p>Code and documentation: <a href=\"https://github.com/edarin/dhs-geolink\">github.com/edarin/dhs-geolink</a>.</p>",
+      "keywords": [
+        "cluster index"
+      ]
+    },
+    "koppen_geiger": {
+      "title": "dhs-geolink: Köppen-Geiger climate classification for DHS clusters, 1901-2020",
+      "footer": false,
+      "description": "<ul><li><code>psu_koppenGeiger.parquet</code>: Köppen-Geiger class per DHS cluster with GPS data (62 countries) and 30-year period (1901-1930 to 1991-2020): class at the cluster point (<code>kg_point</code>), majority class over the cluster buffer (<code>kg_majority</code>, <code>kg_majority_frac</code>; 2 km urban, 10 km rural), number of classes and land share of the buffer. Clusters whose buffer holds no land take the nearest land class within 100 km (<code>kg_majority_source</code>, <code>kg_nearest_land_km</code>).</li><li><code>koppenGeiger_metadata.parquet</code>: class codes 1-30 with names, main groups and colours.</li></ul><p>Source: Beck, H.E. et al. (2023) High-resolution (1 km) Köppen-Geiger maps for 1901-2099 based on constrained CMIP6 projections. <em>Scientific Data</em> 10, 724, <a href=\"https://doi.org/10.1038/s41597-023-02549-6\">doi:10.1038/s41597-023-02549-6</a>.</p><p>Join to DHS data on <code>DHSID</code> and <code>file_source</code>, using the companion <em>dhs-geolink: DHS cluster index</em> record (<code>psu_index.parquet</code>).</p><p>Code and documentation: <a href=\"https://github.com/edarin/dhs-geolink\">github.com/edarin/dhs-geolink</a>.</p>",
+      "keywords": [
+        "Köppen-Geiger",
+        "climate classification"
+      ],
+      "related_identifiers": [
+        {
+          "identifier": "10.1038/s41597-023-02549-6",
+          "relation": "isDerivedFrom",
+          "resource_type": "publication-article"
+        },
+        {
+          "identifier": "10.6084/m9.figshare.21789074",
+          "relation": "isDerivedFrom",
+          "resource_type": "dataset"
+        }
+      ]
+    }
+  }
+}
