@@ -136,12 +136,8 @@ for (var in lghap_vars) {
           collapse = ", "
         )
 
-        # The DHS country code is the 2-letter DHSID prefix, which isn't
-        # always psu_metadata$DHS_CountryCode (e.g. India is "IA" in
-        # DHSID but "IN" in DHS_CountryCode) — derive it from the data
-        # itself so output names stay consistent with era5_t2m's existing
-        # T2M_IA.parquet convention. stop()s if a country's files somehow
-        # carry more than one code, rather than silently picking one.
+        # stop()s if a country's files somehow carry more than one DHS
+        # country code, rather than silently picking one.
         cc_check <- DBI::dbGetQuery(
           con,
           sprintf(

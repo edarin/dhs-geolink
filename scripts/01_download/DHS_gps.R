@@ -5,25 +5,30 @@ load_env()
 
 download <- F
 
+# Set up processing log (used whether or not we download)
+dir.create(
+  file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS"),
+  showWarnings = FALSE,
+  recursive = TRUE
+)
+dhs_log_path <- file.path(
+  Sys.getenv("DATA_OUT_FOLDER"),
+  "DHS",
+  "dhs_processing_log.txt"
+)
+
+writeLines(
+  paste("DHS processing log —", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+  dhs_log_path
+)
+
+log_msg <- function(..., type = "INFO") {
+  txt <- paste0("[", type, "] ", paste0(...))
+  message(txt)
+  write(c("", "", txt), dhs_log_path, append = TRUE)
+}
+
 if (download) {
-  # Set up processing log
-  dhs_log_path <- file.path(
-    Sys.getenv("DATA_OUT_FOLDER"),
-    "DHS",
-    "dhs_processing_log.txt"
-  )
-
-  writeLines(
-    paste("DHS processing log —", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
-    dhs_log_path
-  )
-
-  log_msg <- function(..., type = "INFO") {
-    txt <- paste0("[", type, "] ", paste0(...))
-    message(txt)
-    write(c("", "", txt), dhs_log_path, append = TRUE)
-  }
-
   # Configure rdhs package with DHS credentials and cache path
 
   update_rdhs_config <- FALSE
@@ -61,11 +66,6 @@ if (download) {
     )
 
   # write metadata about the GPS datasets to a file for later used
-  dir.create(
-    file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS"),
-    showWarnings = FALSE,
-    recursive = TRUE
-  )
   write.csv(
     gps_datasets,
     file.path(
@@ -177,7 +177,7 @@ gps_data_clean <- gps_data |>
   select(
     file_source,
     DHSID,
-    DHS_CountryCode = DHSCC,
+    DHSCC,
     SOURCE,
     LATNUM,
     LONGNUM,
@@ -199,7 +199,12 @@ gps_data_clean <- gps_data |>
       rowwise() |>
       mutate(file_source = str_split(FileName, "\\.")[[1]][1]) |>
       select(file_source, SurveyId, CountryName)
-  )
+  ) |>
+  # Country code from the DHSID prefix rather than DHSCC: in IAGE71FL the
+  # Rajasthan clusters (DHSCLUST 290001-291736) carry DHSCC = "IN" (the FIPS
+  # code) instead of "IA". DHSCC is kept only for rows without a DHSID.
+  mutate(DHS_CountryCode = coalesce(substr(DHSID, 1, 2), DHSCC), .after = DHSID) |>
+  select(-DHSCC)
 
 missing_gps_data <- gps_data_clean |>
   filter(
