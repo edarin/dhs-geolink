@@ -119,6 +119,8 @@ All tables are folders of parquet files, most with one file per DHS country code
 
 Join keys: cluster tables join on `DHSID` (and `file_source`, the DHS GPS dataset); birth tables are keyed by `SurveyId` + `caseid` + `bord`, plus `DHSID`. `stat` is `mean`, `min` or `max` of the hourly values over the day.
 
+Peru 2004 and 2007 share the same clusters and `DHSID`s, so join on `DHSID` + `file_source`, not `DHSID` alone, to avoid duplicate rows.
+
 ### Cluster-level daily exposure
 
 **How a cluster's value is computed.** Every DHS cluster is buffered (2 km for urban, 10 km for rural, mirroring DHS's own displacement radius) and the source values that intersect the buffer are aggregated to a daily mean/min/max per cluster, weighted by area of overlap.
