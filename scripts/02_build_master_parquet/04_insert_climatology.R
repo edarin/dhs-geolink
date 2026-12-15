@@ -86,38 +86,12 @@ for (cc in sort(countries)) {
     {
       DBI::dbExecute(
         con,
-        sprintf(
-          "COPY (
-             WITH filtered AS (
-               SELECT DHSID, file_source, stat, value
-               FROM read_parquet('%s')
-               WHERE value IS NOT NULL
-                 AND date::DATE BETWEEN DATE '%s' AND DATE '%s'
-             ),
-             agg AS (
-               SELECT
-                 DHSID,
-                 file_source,
-                 stat,
-                 quantile_cont(
-                   value,
-                   [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
-                 ) AS thresholds
-               FROM filtered
-               GROUP BY DHSID, file_source, stat
-             )
-             SELECT
-               DHSID,
-               file_source,
-               stat,
-               unnest([10, 20, 30, 40, 50, 60, 70, 80, 90]) AS percentile,
-               unnest(thresholds) AS threshold_k
-             FROM agg
-             ORDER BY DHSID, file_source, stat, percentile
-           ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-          file.path(source_dir, sprintf("%s_%s.parquet", var, cc)),
-          climatology_start,
-          climatology_end,
+        sql_copy(
+          sql_cluster_climatology(
+            sql_parquet(file.path(source_dir, sprintf("%s_%s.parquet", var, cc))),
+            climatology_start,
+            climatology_end
+          ),
           out_path
         )
       )

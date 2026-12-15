@@ -1,5 +1,5 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
+source(here::here("scripts/R/setup.R"))
 load_env()
 
 # Links every birth in br_dhs (b3, the Century Month Code of birth - present
@@ -35,15 +35,9 @@ load_env()
 # alongside caseid: caseid alone is not unique within a mother's birth
 # history (one row per child), but (SurveyId, caseid, bord) is.
 
-# Variable -> source folder under dhs_geolink_db. Add an entry here to link
-# br_dhs against another long-format exposure table.
-exposure_sources <- list(
-  PM25 = "psu_lghap_pm25",
-  AOD = "psu_lghap_aod",
-  T2M = "psu_era5_t2m",
-  TP = "psu_era5_tp",
-  UTCI = "psu_era5_utci"
-)
+# Variable -> source table: exposure_sources in R/birth_exposure.R (package).
+# Add an entry there to link br_dhs against another long-format exposure
+# table.
 
 # Which variables to process this run.
 vars_to_process <- c("PM25", "T2M", "TP", "UTCI")
@@ -121,93 +115,20 @@ link_birth_month_exposure <- function(var) {
       {
         DBI::dbExecute(
           con,
-          sprintf(
-            "COPY (
-               WITH births AS (
-                 SELECT
-                   b.SurveyId,
-                   b.caseid,
-                   b.bord,
-                   p.DHSID,
-                   p.file_source,
-                   MAKE_DATE(1900 + (b.b3 - 1) // 12, ((b.b3 - 1) %% 12) + 1, 1) AS birth_month_date
-                 FROM read_parquet('%s') b
-                 INNER JOIN read_parquet('%s') p
-                   ON b.SurveyId = p.SurveyId AND b.DHSCLUST = p.DHSCLUST
-               ),
-               exposure AS (
-                 SELECT DHSID, file_source, date::DATE AS date, stat, value
-                 FROM read_parquet('%s')
-                 -- Days with no source data are stored as value = NULL (see
-                 -- 02_insert_era5.R); they carry no exposure, so drop them here.
-                 WHERE value IS NOT NULL
-               ),
-               coverage AS (
-                 SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM exposure
-               ),
-               -- Only keep births whose full 12-month pre-birth window falls
-               -- inside the exposure table's date coverage, so every output
-               -- birth has a shot at all 12 months rather than a truncated,
-               -- silently-partial history.
-               -- Month 0 (the birth month) is not part of the eligibility
-               -- rule: it is kept only when the source table covers every day
-               -- of that month (has_month0), otherwise left out.
-               eligible_births AS (
-                 SELECT
-                   births.*,
-                   births.birth_month_date + INTERVAL 1 MONTH - INTERVAL 1 DAY <= coverage.max_date AS has_month0
-                 FROM births, coverage
-                 WHERE births.birth_month_date - INTERVAL 12 MONTH >= coverage.min_date
-                   AND births.birth_month_date - INTERVAL 1 DAY <= coverage.max_date
-               ),
-               joined AS (
-                 SELECT
-                   eligible_births.SurveyId,
-                   eligible_births.caseid,
-                   eligible_births.bord,
-                   eligible_births.DHSID,
-                   DATE_DIFF(
-                     'month',
-                     DATE_TRUNC('month', exposure.date),
-                     eligible_births.birth_month_date
-                   ) AS month,
-                   exposure.stat,
-                   exposure.value
-                 FROM eligible_births
-                 INNER JOIN exposure
-                   ON eligible_births.DHSID = exposure.DHSID
-                  AND eligible_births.file_source = exposure.file_source
-                  AND exposure.date >= eligible_births.birth_month_date - INTERVAL 12 MONTH
-                  AND exposure.date < CASE
-                        WHEN eligible_births.has_month0
-                          THEN eligible_births.birth_month_date + INTERVAL 1 MONTH
-                        ELSE eligible_births.birth_month_date
-                      END
-               )
-               SELECT
-                 SurveyId,
-                 caseid,
-                 bord,
-                 DHSID,
-                 month,
-                 '%s' AS variable,
-                 stat,
-                 avg(value) AS value
-               FROM joined
-               WHERE month BETWEEN 0 AND 12
-               GROUP BY SurveyId, caseid, bord, DHSID, month, stat
-               ORDER BY caseid, bord, month, stat
-             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-            file.path(br_dir, sprintf("BR_%s.parquet", cc)),
-            psu_metadata_path,
-            file.path(
-              source_dir,
-              list.files(
+          sql_copy(
+            sql_birth_exposure(
+              "month",
+              births = sql_parquet(file.path(br_dir, sprintf("BR_%s.parquet", cc))),
+              clusters = sql_parquet(psu_metadata_path),
+              exposure = sql_parquet(file.path(
                 source_dir,
-                pattern = sprintf("_%s\\.parquet$", cc)
-              )
+                list.files(
+                  source_dir,
+                  pattern = sprintf("_%s\\.parquet$", cc)
+                )
+              )),
+              variable = var
             ),
-            var,
             out_path
           )
         )

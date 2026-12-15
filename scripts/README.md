@@ -23,7 +23,9 @@ dhs-geolink/
 ├── R/                                # the dhsgeolink package
 │   ├── connect.R                     # connect_dhs_geolink_db(), dhs_geolink_dir()
 │   ├── download.R                    # dhs_geolink_download(), dhs_geolink_records()
-│   └── bins.R                        # bin_variables (shared with the pipeline)
+│   ├── bins.R                        # bin_variables (shared with the pipeline)
+│   ├── birth_exposure.R              # birth_exposure_weekly/monthly/bins(), cluster_climatology()
+│   └── birth_sql.R                   # SQL of the br_* and climatology tables (shared with the pipeline)
 ├── scripts/
 │   ├── 01_download/
 │   │   ├── DHS_gps.R                 # DHS survey inventory + GPS clusters (run first)

@@ -1,5 +1,5 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
+source(here::here("scripts/R/setup.R"))
 load_env()
 
 # Links every birth in br_dhs_dob (the subset of BR records with an exact
@@ -33,15 +33,9 @@ load_env()
 # alongside caseid: caseid alone is not unique within a mother's birth
 # history (one row per child), but (SurveyId, caseid, bord) is.
 
-# Variable -> source folder under dhs_geolink_db. Add an entry here to link
-# br_dhs_dob against another long-format exposure table.
-exposure_sources <- list(
-  PM25 = "psu_lghap_pm25",
-  AOD = "psu_lghap_aod",
-  T2M = "psu_era5_t2m",
-  TP = "psu_era5_tp",
-  UTCI = "psu_era5_utci"
-)
+# Variable -> source table: exposure_sources in R/birth_exposure.R (package).
+# Add an entry there to link br_dhs_dob against another long-format exposure
+# table.
 
 # Which variables to process this run.
 vars_to_process <- c("PM25", "T2M", "TP", "UTCI")
@@ -118,100 +112,20 @@ link_birth_exposure <- function(var) {
       {
         DBI::dbExecute(
           con,
-          sprintf(
-            "COPY (
-               WITH births AS (
-                 SELECT
-                   b.SurveyId,
-                   b.caseid,
-                   b.bord,
-                   p.DHSID,
-                   p.file_source,
-                   DATE '1899-12-31' + b.b18 AS birth_date
-                 FROM read_parquet('%s') b
-                 INNER JOIN read_parquet('%s') p
-                   ON b.SurveyId = p.SurveyId AND b.DHSCLUST = p.DHSCLUST
-               ),
-               exposure AS (
-                 SELECT DHSID, file_source, date::DATE AS date, stat, value
-                 FROM read_parquet('%s')
-                 -- Days with no source data are stored as value = NULL (see
-                 -- 02_insert_era5.R); they carry no exposure, so drop them here.
-                 WHERE value IS NOT NULL
-               ),
-               coverage AS (
-                 SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM exposure
-               ),
-               -- Only keep births whose full 364-day pre-birth window falls
-               -- inside the exposure table's date coverage, so every output
-               -- birth has a shot at all 52 weeks rather than a truncated,
-               -- silently-partial history.
-               -- Week 0 (birth_date .. birth_date+6) is not part of the
-               -- eligibility rule: it is kept only when the source table
-               -- covers all 7 of its days (has_week0), otherwise left out.
-               eligible_births AS (
-                 SELECT
-                   births.*,
-                   births.birth_date + INTERVAL 6 DAY <= coverage.max_date AS has_week0
-                 FROM births, coverage
-                 WHERE births.birth_date - INTERVAL 364 DAY >= coverage.min_date
-                   AND births.birth_date - INTERVAL 1 DAY <= coverage.max_date
-               ),
-               joined AS (
-                 SELECT
-                   eligible_births.SurveyId,
-                   eligible_births.caseid,
-                   eligible_births.bord,
-                   eligible_births.DHSID,
-                   -- // (floor division), not / - DuckDB's / on integers does
-                   -- float division and ::INTEGER rounds rather than
-                   -- truncates, which silently shifted week boundaries (week
-                   -- 1 got only 4 days, the 3 most distant days of the
-                   -- 364-day window were dropped) until this was caught.
-                   -- Week 0 needs its own branch: DuckDB's // truncates toward
-                   -- zero, so (-1) // 7 = 0 and the days on/after birth would
-                   -- otherwise land in week 1.
-                   CASE
-                     WHEN exposure.date >= eligible_births.birth_date THEN 0
-                     ELSE ((eligible_births.birth_date - exposure.date - 1) // 7) + 1
-                   END AS week,
-                   exposure.stat,
-                   exposure.value
-                 FROM eligible_births
-                 INNER JOIN exposure
-                   ON eligible_births.DHSID = exposure.DHSID
-                  AND eligible_births.file_source = exposure.file_source
-                  AND exposure.date >= eligible_births.birth_date - INTERVAL 364 DAY
-                  AND exposure.date < CASE
-                        WHEN eligible_births.has_week0
-                          THEN eligible_births.birth_date + INTERVAL 7 DAY
-                        ELSE eligible_births.birth_date
-                      END
-               )
-               SELECT
-                 SurveyId,
-                 caseid,
-                 bord,
-                 DHSID,
-                 week,
-                 '%s' AS variable,
-                 stat,
-                 avg(value) AS value
-               FROM joined
-               WHERE week BETWEEN 0 AND 52
-               GROUP BY SurveyId, caseid, bord, DHSID, week, stat
-               ORDER BY caseid, bord, week, stat
-             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-            file.path(br_dob_dir, sprintf("BR_%s.parquet", cc)),
-            psu_metadata_path,
-            file.path(
-              source_dir,
-              list.files(
+          sql_copy(
+            sql_birth_exposure(
+              "week",
+              births = sql_parquet(file.path(br_dob_dir, sprintf("BR_%s.parquet", cc))),
+              clusters = sql_parquet(psu_metadata_path),
+              exposure = sql_parquet(file.path(
                 source_dir,
-                pattern = sprintf("_%s\\.parquet$", cc)
-              )
+                list.files(
+                  source_dir,
+                  pattern = sprintf("_%s\\.parquet$", cc)
+                )
+              )),
+              variable = var
             ),
-            var,
             out_path
           )
         )

@@ -75,7 +75,20 @@ These tables are not on Zenodo because you can derive them from the open files:
 - **Cluster climatologies** (`psu_t2m_climatology`, `psu_utci_climatology`): each cluster's 1980–2010 decile thresholds, from the daily T2M and UTCI tables.
 - **Birth-level exposure** (`br_mob_<var>`, `br_dob_<var>`) and **binned exposure** (`br_{dob,mob}_t2m_bins`, `br_{dob,mob}_utci_bins`): from the daily tables plus your own copy of the DHS birth recode (BR), linked to clusters through `psu_index`. Monthly windows use the month of birth (`b3`); weekly windows use the exact date of birth (`b18`), recorded only in recent surveys. The absolute bin cutoffs are exported as `bin_variables`.
 
-Functions that compute these from a Zenodo download are being added to the package. They will run the same queries as the pipeline, so the results match the project's tables. Until then, the method is in [scripts/03_extract_summarise/](scripts/03_extract_summarise/) and described under [Birth-level exposure](#birth-level-exposure).
+The package computes them from a Zenodo download with the same SQL as the pipeline, so the results match the project's tables (method under [Birth-level exposure](#birth-level-exposure)):
+
+``` r
+# One row per birth: SurveyId, caseid, bord, DHSCLUST (= v001), b3, b18
+births <- br |>
+  transmute(SurveyId = "KE2022DHS", caseid, bord, DHSCLUST = v001, b3, b18)
+
+birth_exposure_weekly(births, "T2M", con = con)   # br_dob_t2m
+birth_exposure_monthly(births, "T2M", con = con)  # br_mob_t2m
+birth_exposure_bins(births, "T2M", period = "week", con = con)  # br_dob_t2m_bins
+cluster_climatology("T2M", "1980-01-01", "2010-12-31", countries = "KE", con = con)
+```
+
+`birth_exposure_bins()` computes the 1980–2010 climatology for its relative bins when the climatology table isn't available, or takes one from `cluster_climatology()` for another reference period. For very large inputs, `batch_years` splits the births by date of birth to limit memory use.
 
 ### 3. On request from the project
 
@@ -230,7 +243,7 @@ Clusters and births in `br_dob_<var>`, generated from [br_dob_exposure_overview_
 <!-- br_dob_exposure_overview_table:start -->
 | Variable | Countries | Clusters | Births |
 | --- | ---: | ---: | ---: |
-| PM25 | 41 | 64,924 | 2,773,884 |
+| PM25 | 41 | 64,920 | 2,773,876 |
 | AOD | 0 | 0 | 0 |
 | T2M | 41 | 64,265 | 3,515,804 |
 | TP | 41 | 64,265 | 3,515,804 |
@@ -250,7 +263,7 @@ Clusters and births in `br_mob_<var>`, generated from [br_mob_exposure_overview_
 <!-- br_mob_exposure_overview_table:start -->
 | Variable | Countries | Clusters | Births |
 | --- | ---: | ---: | ---: |
-| PM25 | 59 | 155,093 | 5,188,812 |
+| PM25 | 59 | 155,085 | 5,188,794 |
 | AOD | 0 | 0 | 0 |
 | T2M | 61 | 166,003 | 9,119,535 |
 | TP | 61 | 166,003 | 9,119,535 |

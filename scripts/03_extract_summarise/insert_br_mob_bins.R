@@ -1,7 +1,7 @@
 message(sprintf("START %s", Sys.time()))
-source(here::here("R/setup.R"))
-source(here::here("R/sort_parquet.R"))
-source(here::here("R/bin_config.R"))
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/sort_parquet.R"))
+source(here::here("scripts/R/bin_args.R"))
 load_env()
 
 # Companion to insert_br_mob_exposure.R: for the same 12 calendar-month
@@ -10,7 +10,7 @@ load_env()
 # that calendar month fall into each of two kinds of temperature bin,
 # separately per stat (mean/min/max):
 #   - absolute: fixed cutoffs in C (T2M: 5C-wide, <0 ... >=40; UTCI: the
-#     10 thermal-stress categories) - see R/bin_config.R
+#     10 thermal-stress categories) - see R/bins.R
 #   - relative: decile bins (p0-10, p10-20, ..., p90-100) defined by each
 #     cluster's own 1980-2010 climatology (see 04_insert_climatology.R
 #     under scripts/02_build_master_parquet/) - a day is compared against
@@ -18,7 +18,7 @@ load_env()
 #
 # Runs for one variable per call - T2M (default) or UTCI, passed as the
 # first CLI argument (Rscript insert_br_mob_bins.R utci). Each variable's
-# source table, absolute cutoffs and labels live in R/bin_config.R; for
+# source table, absolute cutoffs and labels live in R/bins.R; for
 # UTCI the absolute bins are the thermal-stress categories rather than 5C
 # steps, and relative bins use utci_climatology. Output is long format, one row
 # per (birth, month, stat, bin_type, bin), densified so every bin gets a
@@ -67,26 +67,8 @@ message(sprintf(
   tolower(var)
 ))
 
-# Shared bin-boundary CASE expressions (Kelvin in, label out). Absolute
-# (generated from R/bin_config.R) converts to Celsius first; relative compares directly in Kelvin against
-# that row's own climatology thresholds (also stored in Kelvin), so no unit
-# conversion is needed there.
-abs_bin_case <- abs_bin_case_sql(cfg)
-
-rel_bin_case <- "
-  CASE
-    WHEN c.p10 IS NULL THEN NULL
-    WHEN exposure.value < c.p10 THEN 'p0-10'
-    WHEN exposure.value < c.p20 THEN 'p10-20'
-    WHEN exposure.value < c.p30 THEN 'p20-30'
-    WHEN exposure.value < c.p40 THEN 'p30-40'
-    WHEN exposure.value < c.p50 THEN 'p40-50'
-    WHEN exposure.value < c.p60 THEN 'p50-60'
-    WHEN exposure.value < c.p70 THEN 'p60-70'
-    WHEN exposure.value < c.p80 THEN 'p70-80'
-    WHEN exposure.value < c.p90 THEN 'p80-90'
-    ELSE 'p90-100'
-  END"
+# Bin CASE expressions (absolute from bin_variables, relative deciles
+# against each cluster's climatology) are built in R/birth_sql.R.
 
 # A DHS BR file's birth_month_date column covers a mother's full retrospective
 # birth history (often 40+ years back from interview), spread fairly evenly
@@ -153,32 +135,7 @@ for (cc in sort(countries)) {
 
       # climatology can lag behind exposure table coverage (e.g. not yet run for
       # this country) - in that case every relative bin is simply absent
-      # (rel_bin_case's c.p10 IS NULL branch), never a hard error.
-      climatology_sql <- if (has_climatology) {
-        sprintf(
-          "SELECT
-             DHSID, file_source, stat,
-             MAX(CASE WHEN percentile = 10 THEN threshold_k END) AS p10,
-             MAX(CASE WHEN percentile = 20 THEN threshold_k END) AS p20,
-             MAX(CASE WHEN percentile = 30 THEN threshold_k END) AS p30,
-             MAX(CASE WHEN percentile = 40 THEN threshold_k END) AS p40,
-             MAX(CASE WHEN percentile = 50 THEN threshold_k END) AS p50,
-             MAX(CASE WHEN percentile = 60 THEN threshold_k END) AS p60,
-             MAX(CASE WHEN percentile = 70 THEN threshold_k END) AS p70,
-             MAX(CASE WHEN percentile = 80 THEN threshold_k END) AS p80,
-             MAX(CASE WHEN percentile = 90 THEN threshold_k END) AS p90
-           FROM read_parquet('%s')
-           GROUP BY DHSID, file_source, stat",
-          clim_path
-        )
-      } else {
-        "SELECT
-           NULL::VARCHAR AS DHSID, NULL::VARCHAR AS file_source, NULL::VARCHAR AS stat,
-           NULL::DOUBLE AS p10, NULL::DOUBLE AS p20, NULL::DOUBLE AS p30,
-           NULL::DOUBLE AS p40, NULL::DOUBLE AS p50, NULL::DOUBLE AS p60,
-           NULL::DOUBLE AS p70, NULL::DOUBLE AS p80, NULL::DOUBLE AS p90
-         WHERE FALSE"
-      }
+      # (rel_bin_case_sql's c.p10 IS NULL branch, R/birth_sql.R), never a hard error.
       if (!has_climatology) {
         message(sprintf(
           "    NOTE: no %s_climatology for %s - relative bins will be empty (run 04_insert_climatology.R %s first)",
@@ -201,31 +158,11 @@ for (cc in sort(countries)) {
       # scan of date/value, not just parquet statistics).
       bounds <- DBI::dbGetQuery(
         con,
-        sprintf(
-          "WITH births AS (
-             SELECT MAKE_DATE(1900 + (b.b3 - 1) // 12, ((b.b3 - 1) %% 12) + 1, 1) AS birth_month_date
-             FROM read_parquet('%s') b
-             INNER JOIN read_parquet('%s') p
-               ON b.SurveyId = p.SurveyId AND b.DHSCLUST = p.DHSCLUST
-           ),
-           coverage AS (
-             SELECT MIN(date::DATE) AS min_date, MAX(date::DATE) AS max_date FROM read_parquet('%s')
-           ),
-           eligible AS (
-             SELECT birth_month_date FROM births, coverage
-             WHERE birth_month_date - INTERVAL 12 MONTH >= coverage.min_date
-               AND birth_month_date - INTERVAL 1 DAY <= coverage.max_date
-           )
-           SELECT
-             MIN(birth_month_date) AS min_bd,
-             MAX(birth_month_date) AS max_bd,
-             COUNT(*) AS n,
-             (SELECT MAX(date::DATE) FROM read_parquet('%s') WHERE value IS NOT NULL) AS month0_max_date
-           FROM eligible",
-          br_path,
-          psu_metadata_path,
-          exposure_path,
-          exposure_path
+        sql_bins_bounds(
+          "month",
+          births = sql_parquet(br_path),
+          clusters = sql_parquet(psu_metadata_path),
+          exposure = sql_parquet(exposure_path)
         )
       )
 
@@ -266,161 +203,18 @@ for (cc in sort(countries)) {
 
         DBI::dbExecute(
           con,
-          sprintf(
-            "COPY (
-               WITH births AS (
-                 SELECT
-                   b.SurveyId,
-                   b.caseid,
-                   b.bord,
-                   p.DHSID,
-                   p.file_source,
-                   MAKE_DATE(1900 + (b.b3 - 1) // 12, ((b.b3 - 1) %% 12) + 1, 1) AS birth_month_date
-                 FROM read_parquet('%s') b
-                 INNER JOIN read_parquet('%s') p
-                   ON b.SurveyId = p.SurveyId AND b.DHSCLUST = p.DHSCLUST
-               ),
-               eligible_births AS (
-                 SELECT * FROM births
-                 WHERE birth_month_date >= DATE '%s' AND birth_month_date < DATE '%s'
-               ),
-               -- Restricting the exposure scan to this batch's own date span
-               -- (window width + 12-month lookback + 1 month for month 0) is what keeps the join's
-               -- build side bounded no matter how large the country is - see
-               -- the batch_width_days comment above the main loop.
-               exposure AS (
-                 SELECT DHSID, file_source, date::DATE AS date, stat, value
-                 FROM read_parquet('%s')
-                 WHERE value IS NOT NULL -- no-data days (value = NULL) would otherwise fall into the CASE ELSE bin
-                   AND date::DATE >= DATE '%s' - INTERVAL 12 MONTH
-                   AND date::DATE < DATE '%s' + INTERVAL 1 MONTH
-               ),
-               climatology AS (%s),
-               -- The exposure join matches on DHSID/file_source equality plus a
-               -- date RANGE (12 months before each birth). DuckDB's hash join can
-               -- only key on the equality columns - the date range is applied
-               -- afterward as a residual filter against every exposure row
-               -- sharing that cluster's (DHSID, file_source), i.e. that cluster's
-               -- FULL history, not just the 12 months actually needed, and that
-               -- candidate set gets built once per birth at that cluster.
-               -- Generating the exact dates each birth needs up front turns this
-               -- into a pure equality join on (DHSID, file_source, date). 366
-               -- days safely covers any 12-calendar-month span (365 or 366
-               -- depending on whether it includes a leap February); the real
-               -- month number is recomputed below from exp_date, and the
-               -- joined_f filter still drops any day that ends up outside
-               -- months 0-12 (i.e. day_offset 365/366 when the window is
-               -- shorter), so this doesn't change which days count.
-               -- day_offset -30..0 covers month 0 (birth_month_date .. +30
-               -- days); in months shorter than 31 days the extra days fall
-               -- in the next month (month = -1) and joined_f drops them.
-               day_offsets AS (
-                 SELECT UNNEST(generate_series(-30, 366)) AS day_offset
-               ),
-               births_days AS (
-                 SELECT
-                   eligible_births.SurveyId,
-                   eligible_births.caseid,
-                   eligible_births.bord,
-                   eligible_births.DHSID,
-                   eligible_births.file_source,
-                   eligible_births.birth_month_date,
-                   eligible_births.birth_month_date - (day_offset * INTERVAL 1 DAY) AS exp_date
-                 FROM eligible_births
-                 CROSS JOIN day_offsets
-                 -- Month 0 only when every day of the birth month is inside
-                 -- coverage.
-                 WHERE day_offset >= 1
-                    OR eligible_births.birth_month_date + INTERVAL 1 MONTH - INTERVAL 1 DAY <= DATE '%s'
-               ),
-               joined AS (
-                 SELECT
-                   births_days.SurveyId,
-                   births_days.caseid,
-                   births_days.bord,
-                   births_days.DHSID,
-                   DATE_DIFF(
-                     'month',
-                     DATE_TRUNC('month', births_days.exp_date),
-                     births_days.birth_month_date
-                   ) AS month,
-                   exposure.stat,
-                   %s AS abs_bin,
-                   %s AS rel_bin
-                 FROM births_days
-                 INNER JOIN exposure
-                   ON births_days.DHSID = exposure.DHSID
-                  AND births_days.file_source = exposure.file_source
-                  AND births_days.exp_date = exposure.date
-                 LEFT JOIN climatology c
-                   ON births_days.DHSID = c.DHSID
-                  AND births_days.file_source = c.file_source
-                  AND exposure.stat = c.stat
-               ),
-               joined_f AS MATERIALIZED (SELECT * FROM joined WHERE month BETWEEN 0 AND 12),
-               abs_bins(bin) AS (
-                 VALUES %s
-               ),
-               rel_bins(bin) AS (
-                 VALUES ('p0-10'), ('p10-20'), ('p20-30'), ('p30-40'), ('p40-50'),
-                        ('p50-60'), ('p60-70'), ('p70-80'), ('p80-90'), ('p90-100')
-               ),
-               abs_counts AS (
-                 SELECT SurveyId, caseid, bord, DHSID, month, stat, abs_bin AS bin, COUNT(*) AS n_days
-                 FROM joined_f
-                 GROUP BY SurveyId, caseid, bord, DHSID, month, stat, abs_bin
-               ),
-               rel_counts AS (
-                 SELECT SurveyId, caseid, bord, DHSID, month, stat, rel_bin AS bin, COUNT(*) AS n_days
-                 FROM joined_f
-                 WHERE rel_bin IS NOT NULL
-                 GROUP BY SurveyId, caseid, bord, DHSID, month, stat, rel_bin
-               ),
-               -- Same distinct (birth,month,stat) keys as scanning joined_f directly
-               -- (every row has a non-null abs_bin / a rel_bin-not-null filter
-               -- matches rel_counts exactly), but reads the already-aggregated,
-               -- far smaller counts tables instead of re-scanning the exploded
-               -- births x days join.
-               period_stat AS (
-                 SELECT DISTINCT SurveyId, caseid, bord, DHSID, month, stat FROM abs_counts
-               ),
-               period_stat_clim AS (
-                 SELECT DISTINCT SurveyId, caseid, bord, DHSID, month, stat FROM rel_counts
-               )
-               SELECT
-                 ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.month,
-                 '%s' AS variable, ps.stat, 'absolute' AS bin_type, ab.bin,
-                 COALESCE(ac.n_days, 0) AS n_days
-               FROM period_stat ps
-               CROSS JOIN abs_bins ab
-               LEFT JOIN abs_counts ac
-                 ON ac.SurveyId = ps.SurveyId AND ac.caseid = ps.caseid AND ac.bord = ps.bord
-                AND ac.DHSID = ps.DHSID AND ac.month = ps.month AND ac.stat = ps.stat AND ac.bin = ab.bin
-               UNION ALL
-               SELECT
-                 ps.SurveyId, ps.caseid, ps.bord, ps.DHSID, ps.month,
-                 '%s' AS variable, ps.stat, 'relative' AS bin_type, rb.bin,
-                 COALESCE(rc.n_days, 0) AS n_days
-               FROM period_stat_clim ps
-               CROSS JOIN rel_bins rb
-               LEFT JOIN rel_counts rc
-                 ON rc.SurveyId = ps.SurveyId AND rc.caseid = ps.caseid AND rc.bord = ps.bord
-                AND rc.DHSID = ps.DHSID AND rc.month = ps.month AND rc.stat = ps.stat AND rc.bin = rb.bin
-             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
-            br_path,
-            psu_metadata_path,
-            format(w_start),
-            format(w_end),
-            exposure_path,
-            format(w_start),
-            format(w_end),
-            climatology_sql,
-            format(month0_max_date),
-            abs_bin_case,
-            rel_bin_case,
-            abs_bin_values_sql(cfg),
-            var,
-            var,
+          sql_copy(
+            sql_birth_bins(
+              "month",
+              births = sql_parquet(br_path),
+              clusters = sql_parquet(psu_metadata_path),
+              exposure = sql_parquet(exposure_path),
+              climatology = if (has_climatology) sql_parquet(clim_path),
+              variable = var,
+              window_start = w_start,
+              window_end = w_end,
+              max_date = month0_max_date
+            ),
             batch_out
           )
         )
