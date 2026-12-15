@@ -1,0 +1,415 @@
+# What is left to build: compares the scope (scripts/config/scope.yml) and
+# the DHS inventory with what dhs_geolink_db already holds (the segment
+# manifest, dhs_geolink_db/_segments.csv).
+#
+#   Rscript scripts/plan.R            # also asks the DHS API for new surveys
+#   Rscript scripts/plan.R --offline  # warehouse only
+#   Rscript scripts/plan.R --scope my_scope.yml  # try another scope
+#
+# Prints the plan and writes it to logs/plan.json. It changes no data.
+#
+# Reports, per table:
+#   - missing surveys: in scope, but in no segment yet;
+#   - missing dates (daily tables): dates in scope that a covered survey
+#     lacks, e.g. a year added to scope.yml;
+#   - birth top-ups (birth tables): segments built when the exposure table
+#     ended earlier than it does now, so births near the old end may now
+#     qualify;
+#   - partial surveys: fewer clusters than in psu_metadata. Usually expected
+#     (clusters without usable grid points); listed, not counted as work;
+#   - files on disk that are not in the manifest.
+# New DHS surveys only show up per table after DHS_gps.R and
+# 01_write_dhs_parquet.R have added them to psu_metadata: run plan.R again
+# then.
+
+source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/segments.R"))
+load_env()
+
+args <- commandArgs(trailingOnly = TRUE)
+offline <- "--offline" %in% args
+scope_arg <- match("--scope", args)
+
+db <- db_dir()
+scope <- if (is.na(scope_arg)) read_scope() else read_scope(args[scope_arg + 1])
+tables <- pipeline_tables()
+segments <- read_segments(db)
+
+if (nrow(segments) == 0) {
+  stop(
+    "No segment manifest at ",
+    segments_path(db),
+    ". Run scripts/register_existing_segments.R first.",
+    call. = FALSE
+  )
+}
+
+# --- Surveys in scope ----------------------------------------------------------
+
+survey_meta <- arrow::read_parquet(file.path(db, "survey_metadata.parquet")) |>
+  dplyr::distinct(SurveyId, SurveyType, SurveyYear = as.integer(SurveyYear))
+
+in_scope <- function(type, year) {
+  !(type %in% scope$surveys$exclude_types) & year <= scope$surveys$max_year
+}
+
+# One row per GPS file (= survey): the unit of cluster tables.
+units <- arrow::read_parquet(
+  file.path(db, "psu_metadata.parquet"),
+  col_select = c("file_source", "SurveyId", "DHSID")
+) |>
+  dplyr::count(
+    file_source,
+    SurveyId,
+    country = substr(DHSID, 1, 2),
+    name = "n_clusters"
+  ) |>
+  dplyr::left_join(survey_meta, by = "SurveyId") |>
+  dplyr::mutate(in_scope = in_scope(SurveyType, SurveyYear))
+
+scoped_units <- units[units$in_scope, ]
+
+# Country of a unit (file_source or SurveyId)
+unit_country <- function(u) {
+  ifelse(
+    u %in% units$file_source,
+    units$country[match(u, units$file_source)],
+    substr(u, 1, 2)
+  )
+}
+
+# Countries with a file of `table` on disk that is not in the manifest: what
+# they hold is unknown, so their surveys are not reported as missing.
+unregistered_countries <- function(table) {
+  tbl <- tables[tables$table == table, ]
+  f <- table_files(tbl, db)
+  unique(f$country[!(f$file %in% segments$file)])
+}
+
+# --- New surveys on the DHS website ------------------------------------------
+
+dhs <- list(checked = FALSE)
+if (!offline) {
+  dhs <- tryCatch(
+    {
+      suppressMessages({
+        ge <- rdhs::dhs_datasets(fileType = "GE")
+        br <- rdhs::dhs_datasets(fileType = "BR")
+      })
+      br <- br[br$FileFormat == "Stata dataset (.dta)", ]
+      ge <- ge |>
+        dplyr::distinct(
+          SurveyId,
+          SurveyType,
+          SurveyYear = as.integer(SurveyYear),
+          FileName
+        )
+      br <- br |>
+        dplyr::distinct(
+          SurveyId,
+          SurveyType,
+          SurveyYear = as.integer(SurveyYear)
+        )
+      ge_new <- ge[!(ge$SurveyId %in% survey_meta$SurveyId), ]
+      br_have <- unique(segments$unit[segments$table == "br_dhs"])
+      br_new <- br[
+        in_scope(br$SurveyType, br$SurveyYear) &
+          br$SurveyId %in% c(scoped_units$SurveyId, ge_new$SurveyId) &
+          !(br$SurveyId %in% br_have) &
+          !(substr(br$SurveyId, 1, 2) %in% unregistered_countries("br_dhs")),
+      ]
+      list(
+        checked = TRUE,
+        new_gps = ge_new[in_scope(ge_new$SurveyType, ge_new$SurveyYear), ],
+        out_of_scope = ge_new[
+          !in_scope(ge_new$SurveyType, ge_new$SurveyYear) &
+            !(ge_new$SurveyType %in% scope$surveys$exclude_types),
+        ],
+        new_br = br_new
+      )
+    },
+    error = function(e) {
+      warning(
+        "DHS API not reachable (",
+        conditionMessage(e),
+        "): new surveys not checked",
+        call. = FALSE
+      )
+      list(checked = FALSE)
+    }
+  )
+}
+
+# --- Per-table coverage ------------------------------------------------------
+
+# Merge a unit's covered date intervals and return what is missing from
+# [start, end], as a data frame of from/to.
+date_gaps <- function(from, to, start, end) {
+  o <- order(from)
+  from <- from[o]
+  to <- to[o]
+  gaps <- list()
+  cursor <- start
+  for (k in seq_along(from)) {
+    if (from[k] > cursor) {
+      gaps[[length(gaps) + 1]] <- c(cursor, min(from[k] - 1, end))
+    }
+    cursor <- max(cursor, to[k] + 1)
+    if (cursor > end) break
+  }
+  if (cursor <= end) {
+    gaps[[length(gaps) + 1]] <- c(cursor, end)
+  }
+  if (length(gaps) == 0) {
+    return(data.frame(from = as.Date(character()), to = as.Date(character())))
+  }
+  data.frame(
+    from = as.Date(vapply(gaps, `[`, numeric(1), 1)),
+    to = as.Date(vapply(gaps, `[`, numeric(1), 2))
+  )
+}
+
+covered_units <- function(table) unique(segments$unit[segments$table == table])
+
+# file_source <-> SurveyId, for birth tables (unit SurveyId) whose inputs
+# are cluster tables (unit file_source)
+surveys_covered_in <- function(table) {
+  unique(units$SurveyId[units$file_source %in% covered_units(table)])
+}
+
+plan_table <- function(tbl) {
+  segs <- segments[segments$table == tbl$table, ]
+  on_disk <- table_files(tbl, db)
+  out <- list(
+    table = tbl$table,
+    kind = tbl$kind,
+    script = tbl$script,
+    registered = nrow(segs) > 0,
+    unregistered_files = setdiff(on_disk$file, segs$file),
+    missing_units = character(),
+    date_gaps = list(),
+    topup_units = character(),
+    partial_units = character()
+  )
+
+  if (tbl$kind %in% c("daily", "static")) {
+    expected <- scoped_units$file_source
+  } else if (tbl$table == "br_dhs") {
+    # Known only from the DHS inventory: surveys with a BR file and GPS data
+    expected <- if (isTRUE(dhs$checked)) {
+      c(covered_units("br_dhs"), dhs$new_br$SurveyId)
+    } else {
+      covered_units("br_dhs")
+    }
+  } else if (tbl$table == "br_dhs_dob") {
+    # The subset of br_dhs with exact dates of birth: DHS_br.R decides.
+    expected <- covered_units("br_dhs_dob")
+  } else {
+    expected <- intersect(
+      covered_units(tbl$births_from),
+      surveys_covered_in(tbl$exposure)
+    )
+    if (!is.na(tbl$climatology)) {
+      expected <- intersect(expected, surveys_covered_in(tbl$climatology))
+    }
+  }
+  missing <- setdiff(expected, segs$unit)
+  missing <- missing[
+    !(unit_country(missing) %in% unregistered_countries(tbl$table))
+  ]
+  out$missing_units <- sort(missing)
+
+  if (tbl$kind %in% c("daily", "static")) {
+    n_have <- segs |>
+      dplyr::group_by(unit) |>
+      dplyr::summarise(n = sum(n), .groups = "drop") |>
+      dplyr::inner_join(scoped_units, by = c("unit" = "file_source"))
+    out$partial_units <- sort(n_have$unit[n_have$n < n_have$n_clusters])
+  }
+
+  if (tbl$kind == "daily" && nrow(segs) > 0) {
+    src <- scope$sources[[tbl$source]]
+    g <- segs[segs$unit %in% expected, ] |>
+      dplyr::group_by(unit) |>
+      dplyr::group_modify(
+        ~ date_gaps(.x$date_from, .x$date_to, src$date_start, src$date_end)
+      ) |>
+      dplyr::ungroup()
+    if (nrow(g) > 0) {
+      out$date_gaps <- g |>
+        dplyr::group_by(from, to) |>
+        dplyr::summarise(units = list(sort(unit)), .groups = "drop") |>
+        purrr::pmap(function(from, to, units) {
+          list(from = format(from), to = format(to), units = units)
+        })
+    }
+  }
+
+  if (tbl$kind == "births" && nrow(segs) > 0) {
+    exposure_end <- segments[segments$table == tbl$exposure, ] |>
+      dplyr::group_by(country) |>
+      dplyr::summarise(exposure_to = max(date_to), .groups = "drop")
+    stale <- segs |>
+      dplyr::filter(n > 0) |>
+      dplyr::inner_join(exposure_end, by = "country") |>
+      dplyr::filter(is.na(source_date_to) | source_date_to < exposure_to)
+    out$topup_units <- sort(unique(stale$unit))
+  }
+
+  out$has_work <- out$registered &&
+    length(out$missing_units) > 0 ||
+    length(out$date_gaps) > 0 ||
+    length(out$topup_units) > 0
+  out
+}
+
+table_plans <- lapply(seq_len(nrow(tables)), function(i) {
+  plan_table(tables[i, ])
+})
+names(table_plans) <- tables$table
+
+# --- Report ------------------------------------------------------------------
+
+show_units <- function(x, max = 8) {
+  if (length(x) <= max) {
+    return(paste(x, collapse = ", "))
+  }
+  paste0(
+    paste(x[seq_len(max)], collapse = ", "),
+    sprintf(", ... (%d in all)", length(x))
+  )
+}
+
+cat(sprintf(
+  "Plan for %s (scope: surveys up to %d, %d in-scope surveys in psu_metadata)\n\n",
+  db,
+  scope$surveys$max_year,
+  nrow(scoped_units)
+))
+
+cat("DHS website\n")
+if (!isTRUE(dhs$checked)) {
+  cat("  not checked\n")
+} else {
+  if (nrow(dhs$new_gps) == 0) {
+    cat("  no new GPS survey\n")
+  } else {
+    cat(sprintf(
+      "  %d new GPS survey(s): %s\n  -> run 01_download/DHS_gps.R and 02_build_master_parquet/01_write_dhs_parquet.R, then plan.R again\n",
+      nrow(dhs$new_gps),
+      show_units(sort(dhs$new_gps$SurveyId))
+    ))
+  }
+  if (nrow(dhs$new_br) > 0) {
+    cat(sprintf(
+      "  %d new birth recode(s): %s\n  -> run 01_download/DHS_br.R\n",
+      nrow(dhs$new_br),
+      show_units(sort(dhs$new_br$SurveyId))
+    ))
+  }
+  if (nrow(dhs$out_of_scope) > 0) {
+    cat(sprintf(
+      "  %d survey(s) after max_year %d, left out: %s\n",
+      nrow(dhs$out_of_scope),
+      scope$surveys$max_year,
+      show_units(sort(dhs$out_of_scope$SurveyId))
+    ))
+  }
+}
+cat("\n")
+
+for (p in table_plans) {
+  status <- if (!p$registered) {
+    "NOT REGISTERED"
+  } else if (p$has_work) {
+    "TO DO"
+  } else {
+    "up to date"
+  }
+  cat(sprintf("%-22s %s\n", p$table, status))
+  if (!p$registered) {
+    next
+  }
+  if (length(p$missing_units) > 0) {
+    cat(sprintf(
+      "  missing surveys (%d): %s\n",
+      length(p$missing_units),
+      show_units(p$missing_units)
+    ))
+  }
+  for (g in p$date_gaps) {
+    cat(sprintf(
+      "  missing dates %s..%s for %d survey(s): %s\n",
+      g$from,
+      g$to,
+      length(g$units),
+      show_units(g$units, 4)
+    ))
+  }
+  if (length(p$topup_units) > 0) {
+    cat(sprintf(
+      "  birth top-up (exposure now ends later) for %d survey(s): %s\n",
+      length(p$topup_units),
+      show_units(p$topup_units, 4)
+    ))
+  }
+  if (length(p$partial_units) > 0) {
+    cat(sprintf(
+      "  info: %d survey(s) with fewer clusters than psu_metadata\n",
+      length(p$partial_units)
+    ))
+  }
+  if (length(p$unregistered_files) > 0) {
+    cat(sprintf(
+      "  warning: %d file(s) on disk not in the manifest: %s\n",
+      length(p$unregistered_files),
+      show_units(basename(p$unregistered_files), 3)
+    ))
+  }
+}
+
+not_registered <- names(Filter(function(p) !p$registered, table_plans))
+steps <- unique(tables$script[
+  tables$table %in% names(Filter(function(p) p$has_work, table_plans))
+])
+
+cat("\nSteps\n")
+if (isTRUE(dhs$checked) && nrow(dhs$new_gps) > 0) {
+  cat(
+    "  1. 01_download/DHS_gps.R, 02_build_master_parquet/01_write_dhs_parquet.R, then plan.R again\n"
+  )
+} else if (length(steps) == 0) {
+  cat("  nothing to do\n")
+} else {
+  cat(paste0("  ", seq_along(steps), ". ", steps, collapse = "\n"), "\n")
+}
+if (length(not_registered) > 0) {
+  cat(sprintf(
+    "\nNot registered, so not planned: %s\n  -> Rscript scripts/register_existing_segments.R --tables %s\n",
+    paste(not_registered, collapse = ", "),
+    paste(not_registered, collapse = ",")
+  ))
+}
+
+# --- plan.json ---------------------------------------------------------------
+
+plan <- list(
+  created = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+  git_commit = git_commit(),
+  scope = scope,
+  dhs = if (isTRUE(dhs$checked)) {
+    list(
+      new_gps_surveys = sort(dhs$new_gps$SurveyId),
+      new_br_surveys = sort(dhs$new_br$SurveyId),
+      out_of_scope = sort(dhs$out_of_scope$SurveyId)
+    )
+  } else {
+    NULL
+  },
+  steps = steps,
+  tables = unname(table_plans)
+)
+dir.create(here::here("logs"), showWarnings = FALSE)
+plan_path <- here::here("logs", "plan.json")
+jsonlite::write_json(plan, plan_path, auto_unbox = TRUE, pretty = TRUE)
+cat("\nWritten to", plan_path, "\n")

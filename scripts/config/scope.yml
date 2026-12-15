@@ -1,0 +1,34 @@
+# What the dhs_geolink_db warehouse should cover.
+#
+# To extend the warehouse, edit this file, then run
+#   Rscript scripts/plan.R
+# which compares it with what is already built (dhs_geolink_db/_segments.csv)
+# and lists the work left to do. See scripts/README.md, "Updating the data".
+#
+# Dates are inclusive, YYYY-MM-DD.
+
+surveys:
+  # Latest DHS survey year to include (SurveyYear in the DHS inventory).
+  max_year: 2024
+  # DHS survey types left out of the warehouse.
+  exclude_types: [SPA]
+
+# One entry per data source. `tables` are the daily cluster tables the source
+# feeds; each must cover every in-scope survey over [date_start, date_end].
+sources:
+  era5:
+    date_start: 1980-01-01
+    date_end: 2025-12-31
+    tables: [psu_era5_t2m, psu_era5_tp]
+  utci:
+    date_start: 1980-01-01
+    date_end: 2025-12-31
+    tables: [psu_era5_utci]
+  lghap_pm25:
+    date_start: 2000-01-01
+    date_end: 2021-12-31
+    tables: [psu_lghap_pm25]
+  lghap_aod:
+    date_start: 2000-01-01
+    date_end: 2024-12-31
+    tables: [psu_lghap_aod]

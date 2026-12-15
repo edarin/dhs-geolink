@@ -15,6 +15,21 @@ The scripts run in order, one layer at a time. Each layer has its own README:
 
 Each script starts with `source(here::here("scripts/R/setup.R"))`, which attaches the packages in `requirements.R`, and loads the `dhsgeolink` package from this repository with `devtools::load_all()`; scripts then call `load_env()` to read `.env`. Run them from the repository root.
 
+## Updating the data
+
+To add surveys or years, the warehouse grows by new files ("segments") instead of rewriting the existing ones. A table folder can hold several files per country, e.g. `psu_era5_t2m/T2M_KE.parquet` (first build), `T2M_KE_KE2025DHS.parquet` (a survey added later, all dates) and `T2M_KE_y2026.parquet` (a year added later, all clusters). Each cluster-day is in exactly one of them. `zenodo_export.R` will merge them back into one file per country.
+
+- [config/scope.yml](config/scope.yml) says what the warehouse should cover: the latest survey year, and the date range of each source.
+- `dhs_geolink_db/_segments.csv` (the manifest) records what each file covers, per survey: clusters or births, and dates. See [R/segments.R](R/segments.R).
+- [plan.R](plan.R) compares the two, and the DHS website, and lists what is missing per table and which scripts to run. It changes no data and writes `logs/plan.json`.
+
+``` bash
+# edit scripts/config/scope.yml (date_end, max_year), or nothing to pick up new DHS surveys
+Rscript scripts/plan.R                 # --offline to skip the DHS website
+```
+
+Work in progress: the build scripts do not read the plan or write segments yet, so for now the plan is a to-do list. [register_existing_segments.R](register_existing_segments.R) records the files built before the manifest existed (run once; about an hour for the whole warehouse).
+
 ## Layout
 
 ``` text
@@ -27,6 +42,9 @@ dhs-geolink/
 │   ├── birth_exposure.R              # birth_exposure_weekly/monthly/bins(), cluster_climatology()
 │   └── birth_sql.R                   # SQL of the br_* and climatology tables (shared with the pipeline)
 ├── scripts/
+│   ├── plan.R                        # what is left to build (reads config/scope.yml and the manifest)
+│   ├── register_existing_segments.R  # one-off: record existing files in the manifest
+│   ├── config/scope.yml              # what the warehouse should cover
 │   ├── 01_download/
 │   │   ├── DHS_gps.R                 # DHS survey inventory + GPS clusters (run first)
 │   │   ├── DHS_br.R                  # DHS birth recodes (br_dhs, br_dhs_dob)
@@ -58,9 +76,11 @@ dhs-geolink/
 │       ├── url_download.R            # url_download(), figshare_files()
 │       ├── extract_categorical.R     # class fractions/majority of categorical rasters in buffers
 │       ├── koppen_geiger.R           # Köppen-Geiger layers, legend, cluster classification
+│       ├── segments.R                # table list, segment manifest, scope.yml
 │       ├── sort_parquet.R            # sort_parquet_by_bucket()
 │       └── zenodo_upload.R           # draft Zenodo records from the export
 └── dhs_geolink_db/                   # output parquet warehouse, under DATA_OUT_FOLDER
+    ├── _segments.csv                 # manifest: what each file covers
     ├── psu_metadata.parquet, survey_metadata.parquet, koppenGeiger_metadata.parquet
     ├── psu_era5_t2m/, psu_era5_tp/, psu_era5_utci/   # one parquet per DHS country code
     ├── psu_lghap_pm25/, psu_lghap_aod/
