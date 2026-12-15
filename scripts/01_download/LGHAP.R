@@ -284,9 +284,16 @@ if (length(to_process) > 0) {
       log("[%s] found %d nc files to process", zip_name, length(nc_files))
 
       # Load each raster once, extract all countries from it, then discard it.
+      #
+      # Every warning raised while reading/extracting is promoted to an
+      # error, failing the month. terra/GDAL reports an HDF5 chunk read
+      # failure (e.g. a transient network-drive I/O error) only as a
+      # warning and fills the unread area with 0, which silently corrupted
+      # 12 PM2.5 country-months before this guard (see
+      # fix_lghap_pm25_bad_reads.R). A clean read raises no warnings.
       total_rows <- 0L
       process_ok <- tryCatch(
-        {
+        withCallingHandlers({
           country_days <- vector("list", length(countries))
           names(country_days) <- countries
 
@@ -324,6 +331,18 @@ if (length(to_process) > 0) {
                 value
               )
 
+            # Second line of defence: LGHAP values are never exactly 0
+            # (NoData is 32767), so a min = 0 cluster-day means part of the
+            # buffer was read as zeros.
+            n_min0 <- sum(day_results$stat == "min" & day_results$value %in% 0)
+            if (n_min0 > 0) {
+              stop(sprintf(
+                "%s: %d cluster-days with min = 0 (bad raster read)",
+                country,
+                n_min0
+              ))
+            }
+
             arrow::write_parquet(
               day_results,
               file.path(
@@ -335,7 +354,9 @@ if (length(to_process) > 0) {
           }
 
           TRUE
-        },
+        }, warning = function(w) {
+          stop("warning promoted to error: ", conditionMessage(w))
+        }),
         error = function(e) {
           log("[%s] ERROR in raster/extract: %s", zip_name, conditionMessage(e))
           FALSE

@@ -27,13 +27,11 @@
 source(here::here("scripts/R/setup.R"))
 load_env()
 
-# One-off re-run to rebuild only the countries whose monthly files were just
-# refreshed on the sexratio drive (see scripts/01_download/LGHAP.R's
-# countries_filter) — e.g. Ethiopia after its 2024/2025 survey backfill.
-# NULL rebuilds every country as usual. Output still goes to the normal
-# local DATA_OUT_FOLDER, unaffected by sexratio_drive.
+
 sexratio_drive <- T
 countries_filter <- "Ethiopia"
+# Restrict to some variables ("PM25", "AOD"); NULL = all.
+vars_filter <- "PM25"
 
 if (sexratio_drive) {
   Sys.setenv(DATA_IN_FOLDER = "/mnt/ndph/SEXRATIO/data/in")
@@ -60,6 +58,9 @@ lghap_vars <- sub(
   "",
   list.dirs(monthly_base, full.names = FALSE, recursive = FALSE)
 )
+if (!is.null(vars_filter)) {
+  lghap_vars <- intersect(lghap_vars, vars_filter)
+}
 
 for (var in lghap_vars) {
   monthly_dir <- file.path(monthly_base, paste0("lghap_", var))
@@ -107,10 +108,14 @@ for (var in lghap_vars) {
         }
 
         con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
+        # Spill on local disk when LGHAP_SPILL_DIR is set: spilling to the
+        # network drive corrupted a temp block on India's join (2026-12-15,
+        # "Corrupt temporary file: decompressed block is 0 bytes").
         spill_dir <- file.path(
-          Sys.getenv("DATA_IN_FOLDER"),
-          "LGHAP",
-          "duckdb_spill",
+          Sys.getenv(
+            "LGHAP_SPILL_DIR",
+            file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "duckdb_spill")
+          ),
           country
         )
         dir.create(spill_dir, showWarnings = FALSE, recursive = TRUE)
@@ -200,6 +205,29 @@ for (var in lghap_vars) {
           file.remove(tmp_path)
         }
         tmp_path <- NULL
+
+        # LGHAP values are never exactly 0 (NoData is 32767): a min = 0
+        # cluster-day means a raster read silently returned zeros. Warn rather than
+        # fail, so the table still gets built; re-extract the listed months.
+        min0 <- DBI::dbGetQuery(
+          con,
+          sprintf(
+            "SELECT strftime(date, '%%Y%%m') AS ym, COUNT(*) AS n
+             FROM read_parquet('%s')
+             WHERE stat = 'min' AND value = 0
+             GROUP BY 1 ORDER BY 1",
+            gsub("'", "''", out_path, fixed = TRUE)
+          )
+        )
+        if (nrow(min0) > 0) {
+          message(sprintf(
+            "  WARNING %s/%s: %d cluster-days with min = 0 (bad raster read?) in months %s",
+            var,
+            country,
+            sum(min0$n),
+            paste(min0$ym, collapse = ", ")
+          ))
+        }
 
         "joined"
       },
