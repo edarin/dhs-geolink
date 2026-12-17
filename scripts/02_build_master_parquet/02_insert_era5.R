@@ -1,6 +1,7 @@
 message(sprintf("START %s", Sys.time()))
 source(here::here("scripts/R/setup.R"))
 source(here::here("scripts/R/ecmw_download.R"))
+source(here::here("scripts/R/segments.R"))
 load_env()
 
 # Builds the <prefix>_<variable> master parquet tables (one file per DHS
@@ -9,18 +10,26 @@ load_env()
 # (ERA5-Land: t2m/tp; UTCI: utci) — only the `dataset` switch below differs;
 # the DuckDB SQL builds its per-variable clauses from `variables` dynamically.
 #
-# Strategy (DuckDB in-memory, per country):
+# What to build comes from logs/plan.json (run scripts/plan.R first). Each
+# planned file is one segment of a table (see scripts/R/segments.R):
+#   T2M_GN.parquet            a country's first file
+#   T2M_GN_GN2024DHS.parquet  a survey added later, all dates
+#   T2M_GN_y2026.parquet      a year added later, all covered surveys
+# Each file is recorded in dhs_geolink_db/_segments.csv once written.
+#
+# Strategy (DuckDB in-memory, per planned file):
 #   1. Add a string join key (file_stem = lat_lon filename stem) to the
 #      cluster-to-gridpoint map so the join avoids floating-point comparisons.
-#   2. For each country, pass only the relevant parquet files to DuckDB —
-#      no need to scan all grid points on disk.
+#   2. For each planned file, pass only the grid point files of its clusters
+#      and dates to DuckDB (the base file and/or yearly files, see
+#      point_chunks()) — no need to scan all grid points on disk.
 #   3. DuckDB computes: weighted avg across grid points per cluster-hour
 #      (renormalised over grid points with a non-NULL value), then daily
 #      mean/min/max across the 24 hourly values.
 #   4. Pivot to long format and write one parquet per variable x country;
 #      days with no data at all are kept as value = NULL.
-#   5. Write one coverage table per variable x country
-#      (<prefix>_<variable>/<prefix>_<variable>_coverage/<VARIABLE>_coverage_<country>.parquet)
+#   5. Write one coverage table per variable x planned file
+#      (<prefix>_<variable>/<prefix>_<variable>_coverage/<VARIABLE>_coverage_<country>[_<tag>].parquet)
 #      listing cluster-days that were not fully covered.
 #
 # Requires scripts/01_download/ECMWF.R (with the matching `dataset` switch)
@@ -37,8 +46,9 @@ cli_args <- commandArgs(trailingOnly = TRUE)
 dataset <- if (length(cli_args) >= 1) cli_args[1] else "era5"
 stopifnot(dataset %in% c("era5", "utci"))
 
-date_start <- "1980-01-01"
-date_end <- "2025-12-31"
+scope_src <- read_scope()$sources[[dataset]]
+date_start <- scope_src$date_start
+base_date_end <- scope_src$base_date_end
 
 # variables must be the exact value-column names written into the
 # per-gridpoint parquet by scripts/01_download/ECMWF.R (i.e. whatever the CDS
@@ -142,12 +152,17 @@ parquet_points_dir <- file.path(
 # dhs_geolink_db/<prefix>_<variable>/<prefix>_<variable>_coverage/<VARIABLE>_<country>.parquet
 # Readers of the main tables list/glob that folder non-recursively
 # (list.files(), '<dir>/*.parquet'), so the subfolder is never picked up.
-coverage_out_path <- function(var, ctry) {
+coverage_out_path <- function(var, ctry, tag = NA) {
   file.path(
     out_base,
     variable_subfolder(var),
     paste0(variable_subfolder(var), "_coverage"),
-    sprintf("%s_coverage_%s.parquet", toupper(var), ctry)
+    sprintf(
+      "%s_coverage_%s%s.parquet",
+      toupper(var),
+      ctry,
+      ifelse(is.na(tag), "", paste0("_", tag))
+    )
   )
 }
 for (v in variables) {
@@ -205,8 +220,11 @@ clean_map_path <- file.path(
   out_base,
   sprintf("psu_%s_gridpoint_map_clean.parquet", file_prefix)
 )
-if (!file.exists(clean_map_path)) {
-  cluster_grid_map_db_clean <- cluster_grid_map_db |>
+
+# Clusters whose base grid point file failed the check keep only their good
+# grid points, with weights renormalised over them.
+clean_map <- function(map) {
+  map |>
     group_by(file_source, DHSID) |>
     mutate(n_grid = n()) |>
     filter(!(file_stem %in% bad_stems)) |>
@@ -215,78 +233,63 @@ if (!file.exists(clean_map_path)) {
       weight = weight / sum(weight)
     ) |>
     ungroup()
-  write_parquet(cluster_grid_map_db_clean, clean_map_path)
+}
+# Surveys added to the gridpoint map by ECMWF.R since the clean map was
+# written are added to it here (after their grid points were checked).
+cluster_grid_map_db_clean <- if (file.exists(clean_map_path)) {
+  read_parquet(clean_map_path)
 } else {
-  cluster_grid_map_db_clean <- read_parquet(clean_map_path)
+  NULL
+}
+new_units <- setdiff(
+  cluster_grid_map_db$file_source,
+  cluster_grid_map_db_clean$file_source
+)
+if (length(new_units) > 0) {
+  cluster_grid_map_db_clean <- bind_rows(
+    cluster_grid_map_db_clean,
+    clean_map(filter(cluster_grid_map_db, file_source %in% new_units))
+  )
+  write_parquet_atomic(cluster_grid_map_db_clean, clean_map_path)
 }
 
-countries <- sort(unique(cluster_grid_map_db_clean$country))
+# --- Planned work ---------------------------------------------------------------
+
+# One row per planned file (country + tag), with the variables whose table
+# still needs it: e.g. if a run wrote T2M_GN_y2026 but stopped before
+# TP_GN_y2026, only tp is redone.
+tables <- pipeline_tables()
+var_tables <- setNames(variable_subfolder(variables), variables)
+work <- bind_rows(lapply(variables, function(v) {
+  w <- pending_work(var_tables[[v]])
+  w$variable <- rep(v, nrow(w))
+  w
+}))
+if (nrow(work) > 0) {
+  work <- work |>
+    group_by(country, tag) |>
+    summarise(
+      type = first(type),
+      units = units[1], # a list column: keep it a list
+      date_from = first(date_from),
+      date_to = first(date_to),
+      vars = list(variable),
+      .groups = "drop"
+    )
+}
 
 # Optional second CLI argument: comma-separated country codes to restrict the
 # run to, e.g. Rscript 02_insert_era5.R utci MD,HN
 if (length(cli_args) >= 2) {
   only_countries <- toupper(strsplit(cli_args[2], ",")[[1]])
-  unknown <- setdiff(only_countries, countries)
-  if (length(unknown) > 0) {
-    stop(sprintf(
-      "Unknown country code(s): %s",
-      paste(unknown, collapse = ", ")
-    ))
-  }
-  countries <- only_countries
+  work <- work[work$country %in% only_countries, ]
 }
-
-# A country is considered fully processed only if all its variable output
-# files exist and contain every expected date — a file can exist but be
-# empty (0 bytes) or truncated (e.g. an interrupted run), so presence alone
-# isn't enough. Unique date count is a cheap columnar scan.
-expected_dates <- as.integer(as.Date(date_end) - as.Date(date_start)) + 1L
-
-country_is_complete <- function(ctry, con) {
-  check_one <- function(var) {
-    path <- file.path(
-      out_base,
-      variable_subfolder(tolower(var)),
-      sprintf("%s_%s.parquet", toupper(var), ctry)
-    )
-    if (!file.exists(path) || file.info(path)$size == 0) {
-      return(FALSE)
-    }
-    n_dates <- tryCatch(
-      DBI::dbGetQuery(
-        con,
-        sprintf(
-          "SELECT count(DISTINCT date) AS n FROM read_parquet('%s')",
-          path
-        )
-      )$n,
-      error = function(e) NA_integer_
-    )
-    isTRUE(n_dates >= expected_dates)
-  }
-  # Countries joined before the coverage tables existed have none and must
-  # be redone to get them.
-  all(file.exists(coverage_out_path(variables, ctry))) &&
-    all(vapply(variables, check_one, logical(1)))
-}
-
-message("Checking which countries still need processing...")
-check_con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
-countries_done <- Filter(
-  function(ctry) country_is_complete(ctry, check_con),
-  countries
-)
-DBI::dbDisconnect(check_con, shutdown = TRUE)
-countries <- setdiff(countries, countries_done)
 
 message(sprintf(
-  "%d/%d countries already complete (%d unique dates each) — %d remaining to process.",
-  length(countries_done),
-  length(countries_done) + length(countries),
-  expected_dates,
-  length(countries)
+  "%d file(s) to build per variable (%s).",
+  nrow(work),
+  paste(variables, collapse = ", ")
 ))
-message(sprintf("Processing %d countries...", length(countries)))
 
 join_log_dir <- here::here("logs", sprintf("%s_join", file_prefix))
 dir.create(
@@ -324,11 +327,11 @@ message(sprintf(
 
 # DuckDB spills to disk when memory_limit is exceeded. For countries with
 # tens of thousands of clusters (e.g. India, ~57k) this can need tens of GB
-# of scratch space. Point ERA5_SPILL_DIR (shared by all datasets) at a volume
+# of scratch space. Point SPILL_DIR (shared by all datasets) at a volume
 # with plenty of headroom in your .env if the default (under DATA_IN_FOLDER)
 # fills up.
 spill_root <- Sys.getenv(
-  "ERA5_SPILL_DIR",
+  "SPILL_DIR",
   unset = file.path(
     Sys.getenv("DATA_IN_FOLDER"),
     toupper(file_prefix),
@@ -336,7 +339,14 @@ spill_root <- Sys.getenv(
   )
 )
 
-future_lapply(countries, function(ctry) {
+work_items <- split(work, seq_len(nrow(work)))
+
+future_lapply(work_items, function(item) {
+  ctry <- item$country
+  tag <- item$tag
+  units <- item$units[[1]]
+  item_vars <- item$vars[[1]]
+  label <- paste0(ctry, ifelse(is.na(tag), "", paste0("_", tag)))
   tryCatch(
     {
       con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
@@ -344,7 +354,7 @@ future_lapply(countries, function(ctry) {
       DBI::dbExecute(con, "SET memory_limit='20GB'")
       DBI::dbExecute(con, sprintf("SET threads=%d", threads_per_worker))
       dir.create(
-        file.path(spill_root, ctry),
+        file.path(spill_root, label),
         showWarnings = FALSE,
         recursive = TRUE
       )
@@ -352,28 +362,37 @@ future_lapply(countries, function(ctry) {
         con,
         sprintf(
           "SET temp_directory='%s'",
-          file.path(spill_root, ctry)
+          file.path(spill_root, label)
         )
       )
 
-      message(sprintf("  Country %s", ctry))
+      message(sprintf("  %s (%s..%s)", label, item$date_from, item$date_to))
 
-      ctry_map <- cluster_grid_map_db_clean |> filter(country == ctry)
+      ctry_map <- cluster_grid_map_db_clean |>
+        filter(country == ctry, file_source %in% units)
 
-      # Check for missing parquet files before processing
-      ctry_files_check <- ctry_map |>
-        distinct(file_stem) |>
+      # Grid point files of this item: the base file and/or yearly files of
+      # each grid point (see point_chunks()). file_stem stays the grid
+      # point's base name, the join key with the map.
+      chunks <- point_chunks(item$date_from, item$date_to, date_start, base_date_end)
+      ctry_files_check <- tidyr::crossing(
+        ctry_map |> distinct(file_stem),
+        chunks |> select(year)
+      ) |>
         mutate(
-          path = file.path(parquet_points_dir, paste0(file_stem, ".parquet")),
-          file_exists = file.exists(path)
+          point_file = ifelse(is.na(year), file_stem, paste0(file_stem, "_", year)),
+          path = file.path(parquet_points_dir, paste0(point_file, ".parquet")),
+          # A yearly file that failed the check has no fallback: the base
+          # file's failures are already left out of the clean map.
+          file_exists = file.exists(path) & !(point_file %in% bad_stems)
         )
 
       n_missing <- sum(!ctry_files_check$file_exists)
       if (n_missing > 0) {
         message(sprintf(
-          "    Warning: %d parquet files missing for %s.",
+          "    Warning: %d parquet files missing or failed the check for %s.",
           n_missing,
-          ctry
+          label
         ))
         writeLines(
           c(
@@ -391,7 +410,7 @@ future_lapply(countries, function(ctry) {
           file.path(
             join_log_dir,
             "failed",
-            paste0(ctry, "_missing_files.log")
+            paste0(label, "_missing_files.log")
           )
         )
         return(invisible(NULL))
@@ -414,7 +433,7 @@ future_lapply(countries, function(ctry) {
         Sys.getenv("DATA_IN_FOLDER"),
         toupper(file_prefix),
         "join_tmp",
-        ctry
+        label
       )
       dir.create(ctry_tmp_dir, showWarnings = FALSE, recursive = TRUE)
 
@@ -436,16 +455,8 @@ future_lapply(countries, function(ctry) {
         ]
 
         batch_map <- ctry_map |> filter(DHSID %in% batch_dhsids)
-        batch_files <- batch_map |>
-          distinct(file_stem) |>
-          filter(!(file_stem %in% bad_stems)) |>
-          mutate(
-            path = file.path(
-              parquet_points_dir,
-              paste0(file_stem, ".parquet")
-            )
-          ) |>
-          filter(file.exists(path)) |>
+        batch_files <- ctry_files_check |>
+          filter(file_stem %in% batch_map$file_stem) |>
           pull(path)
 
         if (length(batch_files) == 0) {
@@ -464,13 +475,19 @@ future_lapply(countries, function(ctry) {
           sprintf(
             "CREATE OR REPLACE TEMP VIEW pts AS
              SELECT
-               replace(regexp_extract(filename, '[^/]+$'), '.parquet', '') AS file_stem,
+               regexp_replace(
+                 replace(regexp_extract(filename, '[^/]+$'), '.parquet', ''),
+                 '_[0-9]{4}$', ''
+               ) AS file_stem,
                left(valid_time, 10) AS date,
                valid_time           AS ts,
                %s
-             FROM read_parquet([%s], filename = true)",
+             FROM read_parquet([%s], filename = true)
+             WHERE left(valid_time, 10) BETWEEN '%s' AND '%s'",
             pts_view_cols_sql,
-            files_sql
+            files_sql,
+            format(item$date_from),
+            format(item$date_to)
           )
         )
 
@@ -554,14 +571,14 @@ future_lapply(countries, function(ctry) {
       if (
         length(list.files(ctry_tmp_dir, pattern = "^batch_.*\\.parquet$")) == 0
       ) {
-        message(sprintf("    No data produced for %s.", ctry))
+        message(sprintf("    No data produced for %s.", label))
         return(invisible(NULL))
       }
 
       # All variables are written together in a single partitioned COPY so
       # their fate is atomic: an error partway through (or a kill) leaves
-      # every partition equally corrupted/unreadable, which
-      # country_is_complete() already detects as "not done" on retry.
+      # every partition equally corrupted/unreadable, and nothing is moved
+      # into place or recorded, so the file is redone on retry.
       # With separate sequential COPY statements per variable, the first
       # variable could finish and close out cleanly while later ones
       # inherited all the risk of anything going wrong afterward, so they
@@ -595,35 +612,15 @@ future_lapply(countries, function(ctry) {
         )
       )
 
-      for (var in variables) {
-        out_path <- file.path(
-          out_base,
-          variable_subfolder(var),
-          sprintf("%s_%s.parquet", toupper(var), ctry)
-        )
-        part_files <- list.files(
-          file.path(partitioned_dir, paste0("variable=", var)),
-          full.names = TRUE
-        )
-        if (length(part_files) != 1) {
-          stop(sprintf(
-            "expected exactly 1 partition file for %s/%s, found %d",
-            ctry,
-            var,
-            length(part_files)
-          ))
-        }
-        if (!file.rename(part_files[1], out_path)) {
-          # Cross-device fallback: file.rename() fails if ctry_tmp_dir and
-          # out_base ever end up on different filesystems.
-          file.copy(part_files[1], out_path, overwrite = TRUE)
-          file.remove(part_files[1])
-        }
-      }
-
-      # Written last, after the variable outputs: country_is_complete()
-      # requires these files, so a crash before here gets the country redone.
-      for (var in variables) {
+      # Each file goes to a temporary name in the table folder first, then
+      # into place, then into the manifest: a file is recorded only once
+      # complete. Coverage tables are written before, as they are not
+      # tracked by the manifest.
+      n_clusters <- ctry_map |>
+        group_by(unit = file_source) |>
+        summarise(n = n_distinct(DHSID), .groups = "drop") |>
+        mutate(date_from = item$date_from, date_to = item$date_to)
+      for (var in item_vars) {
         DBI::dbExecute(
           con,
           sprintf(
@@ -635,19 +632,47 @@ future_lapply(countries, function(ctry) {
              ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd')",
             file.path(ctry_tmp_dir, "coverage_*.parquet"),
             var,
-            coverage_out_path(var, ctry)
+            coverage_out_path(var, ctry, tag)
           )
+        )
+
+        tbl <- tables[tables$table == variable_subfolder(var), ]
+        rel_path <- work_file(tbl, ctry, tag)
+        out_path <- file.path(out_base, rel_path)
+        part_files <- list.files(
+          file.path(partitioned_dir, paste0("variable=", var)),
+          full.names = TRUE
+        )
+        if (length(part_files) != 1) {
+          stop(sprintf(
+            "expected exactly 1 partition file for %s/%s, found %d",
+            label,
+            var,
+            length(part_files)
+          ))
+        }
+        tmp_out <- file.path(dirname(out_path), paste0(".tmp_", basename(out_path)))
+        move_into_place(part_files[1], tmp_out)
+        move_into_place(tmp_out, out_path)
+        record_segment(
+          table = tbl$table,
+          file = rel_path,
+          country = ctry,
+          coverage = n_clusters
         )
       }
 
       unlink(ctry_tmp_dir, recursive = TRUE)
       message(sprintf(
-        "    Written %s for %s",
+        "    Written and recorded %s",
         paste(
-          sprintf("%s_%s.parquet", toupper(variables), ctry),
+          basename(work_file(
+            tables[tables$table %in% variable_subfolder(item_vars), ],
+            ctry,
+            tag
+          )),
           collapse = ", "
-        ),
-        ctry
+        )
       ))
     },
     error = function(e) {
@@ -656,17 +681,17 @@ future_lapply(countries, function(ctry) {
       # workers - log it and move on, same as the missing-files case above.
       message(sprintf(
         "    ERROR processing %s: %s",
-        ctry,
+        label,
         conditionMessage(e)
       ))
       writeLines(
         c(
-          paste0("country: ", ctry),
+          paste0("file: ", label),
           paste0("error: ", conditionMessage(e)),
           paste0("timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
           "---"
         ),
-        file.path(join_log_dir, "failed", paste0(ctry, "_error.log"))
+        file.path(join_log_dir, "failed", paste0(label, "_error.log"))
       )
       invisible(NULL)
     }

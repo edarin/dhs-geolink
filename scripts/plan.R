@@ -36,11 +36,10 @@ tables <- pipeline_tables()
 segments <- read_segments(db)
 
 if (nrow(segments) == 0) {
-  stop(
-    "No segment manifest at ",
-    segments_path(db),
-    ". Run scripts/register_existing_segments.R first.",
-    call. = FALSE
+  message(
+    "No segment manifest at ", segments_path(db), ": tables with files on ",
+    "disk are not planned (run scripts/register_existing_segments.R), empty ",
+    "tables are planned from scratch."
   )
 }
 
@@ -177,6 +176,74 @@ surveys_covered_in <- function(table) {
   unique(units$SurveyId[units$file_source %in% covered_units(table)])
 }
 
+# --- Work items ----------------------------------------------------------------
+
+# One output file the build scripts write next (see pending_work() in
+# scripts/R/segments.R).
+work_item <- function(tbl, country, tag, type, units, date_from, date_to) {
+  list(
+    country = country,
+    tag = tag,
+    type = type,
+    units = as.list(sort(units)),
+    date_from = if (is.null(date_from)) NA else format(date_from),
+    date_to = if (is.null(date_to)) NA else format(date_to),
+    file = work_file(tbl, country, tag)
+  )
+}
+
+# Work items of a cluster table (daily or static):
+#   - country: the country has no file of this table yet, all its missing
+#     surveys go into its untagged first file;
+#   - survey: a survey added to a country that has files, tagged by SurveyId;
+#   - dates (daily): a missing year for the covered surveys of a country,
+#     tagged y<year>. Only whole calendar years are planned.
+skipped_gaps <- list()
+cluster_work <- function(tbl, p, segs) {
+  src <- if (tbl$kind == "daily") scope$sources[[tbl$source]] else NULL
+  items <- list()
+
+  miss <- scoped_units[scoped_units$file_source %in% p$missing_units, ]
+  for (cc in sort(unique(miss$country))) {
+    m <- miss[miss$country == cc, ]
+    if (!any(segs$country == cc)) {
+      items[[length(items) + 1]] <- work_item(
+        tbl, cc, NA, "country", m$file_source, src$date_start, src$date_end
+      )
+      next
+    }
+    for (sid in sort(unique(m$SurveyId))) {
+      items[[length(items) + 1]] <- work_item(
+        tbl, cc, sid, "survey", m$file_source[m$SurveyId == sid],
+        src$date_start, src$date_end
+      )
+    }
+  }
+
+  for (g in p$date_gaps) {
+    from <- as.Date(g$from)
+    to <- as.Date(g$to)
+    for (y in seq(as.integer(format(from, "%Y")), as.integer(format(to, "%Y")))) {
+      y_from <- max(from, as.Date(sprintf("%d-01-01", y)))
+      y_to <- min(to, as.Date(sprintf("%d-12-31", y)))
+      if (format(y_from, "%m-%d") != "01-01" || format(y_to, "%m-%d") != "12-31") {
+        skipped_gaps[[length(skipped_gaps) + 1]] <<- sprintf(
+          "%s: %s..%s is not a whole year, not planned",
+          tbl$table, y_from, y_to
+        )
+        next
+      }
+      cc_units <- split(g$units, unit_country(g$units))
+      for (cc in sort(names(cc_units))) {
+        items[[length(items) + 1]] <- work_item(
+          tbl, cc, paste0("y", y), "dates", cc_units[[cc]], y_from, y_to
+        )
+      }
+    }
+  }
+  items
+}
+
 plan_table <- function(tbl) {
   segs <- segments[segments$table == tbl$table, ]
   on_disk <- table_files(tbl, db)
@@ -184,7 +251,8 @@ plan_table <- function(tbl) {
     table = tbl$table,
     kind = tbl$kind,
     script = tbl$script,
-    registered = nrow(segs) > 0,
+    # An empty table (no file yet) is planned from scratch.
+    registered = nrow(segs) > 0 || nrow(on_disk) == 0,
     unregistered_files = setdiff(on_disk$file, segs$file),
     missing_units = character(),
     date_gaps = list(),
@@ -256,10 +324,16 @@ plan_table <- function(tbl) {
     out$topup_units <- sort(unique(stale$unit))
   }
 
+  out$work <- if (out$registered && tbl$kind %in% c("daily", "static")) {
+    cluster_work(tbl, out, segs)
+  } else {
+    list()
+  }
+
   out$has_work <- out$registered &&
-    length(out$missing_units) > 0 ||
-    length(out$date_gaps) > 0 ||
-    length(out$topup_units) > 0
+    (length(out$missing_units) > 0 ||
+      length(out$date_gaps) > 0 ||
+      length(out$topup_units) > 0)
   out
 }
 
@@ -353,6 +427,13 @@ for (p in table_plans) {
       show_units(p$topup_units, 4)
     ))
   }
+  if (length(p$work) > 0) {
+    cat(sprintf(
+      "  files to write (%d): %s\n",
+      length(p$work),
+      show_units(basename(vapply(p$work, function(w) w$file, "")), 4)
+    ))
+  }
   if (length(p$partial_units) > 0) {
     cat(sprintf(
       "  info: %d survey(s) with fewer clusters than psu_metadata\n",
@@ -366,6 +447,10 @@ for (p in table_plans) {
       show_units(basename(p$unregistered_files), 3)
     ))
   }
+}
+
+for (msg in unique(unlist(skipped_gaps))) {
+  cat("warning:", msg, "\n")
 }
 
 not_registered <- names(Filter(function(p) !p$registered, table_plans))
@@ -393,21 +478,35 @@ if (length(not_registered) > 0) {
 
 # --- plan.json ---------------------------------------------------------------
 
+# Unit lists stay JSON arrays even with one element (auto_unbox would turn
+# them into plain strings).
+as_array <- function(x) as.list(as.character(x))
+json_table <- function(p) {
+  for (f in c("unregistered_files", "missing_units", "topup_units", "partial_units")) {
+    p[[f]] <- as_array(p[[f]])
+  }
+  p$date_gaps <- lapply(p$date_gaps, function(g) {
+    g$units <- as_array(g$units)
+    g
+  })
+  p
+}
+
 plan <- list(
   created = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
   git_commit = git_commit(),
   scope = scope,
   dhs = if (isTRUE(dhs$checked)) {
     list(
-      new_gps_surveys = sort(dhs$new_gps$SurveyId),
-      new_br_surveys = sort(dhs$new_br$SurveyId),
-      out_of_scope = sort(dhs$out_of_scope$SurveyId)
+      new_gps_surveys = as_array(sort(dhs$new_gps$SurveyId)),
+      new_br_surveys = as_array(sort(dhs$new_br$SurveyId)),
+      out_of_scope = as_array(sort(dhs$out_of_scope$SurveyId))
     )
   } else {
     NULL
   },
-  steps = steps,
-  tables = unname(table_plans)
+  steps = as_array(steps),
+  tables = lapply(unname(table_plans), json_table)
 )
 dir.create(here::here("logs"), showWarnings = FALSE)
 plan_path <- here::here("logs", "plan.json")

@@ -198,8 +198,105 @@ record_segment <- function(
       git_commit = git_commit(),
       note = as.character(note)
     )
+  # Build steps record from parallel workers: one at a time. The lock file is
+  # on local disk (logs/), where file locks work; all workers of a step run
+  # on the same machine.
+  dir.create(here::here("logs"), showWarnings = FALSE)
+  lock <- filelock::lock(here::here("logs", ".segments.lock"), timeout = 60000)
+  if (is.null(lock)) {
+    stop("Could not lock the segment manifest", call. = FALSE)
+  }
+  on.exit(filelock::unlock(lock), add = TRUE)
   segs <- read_segments(db) |> dplyr::filter(.data$file != !!file)
   write_segments(dplyr::bind_rows(segs, rows), db)
+}
+
+#' Path of a work item's output file, relative to the warehouse root
+#'
+#' A country's first file of a table has no tag (`T2M_GN.parquet`); later
+#' ones are tagged by survey or year (`T2M_GN_GN2024DHS.parquet`).
+work_file <- function(tbl, country, tag = NA) {
+  if (is.na(tag)) {
+    file.path(tbl$dir, sprintf("%s_%s.parquet", tbl$prefix, country))
+  } else {
+    segment_file(tbl, country, tag)
+  }
+}
+
+#' Move a finished file into place
+#'
+#' Build steps write to a temporary name next to the target, then move it, so
+#' that an interrupted run never leaves a partial file at the real path.
+move_into_place <- function(from, to) {
+  if (!suppressWarnings(file.rename(from, to))) {
+    # file.rename() fails across file systems
+    if (!file.copy(from, to, overwrite = TRUE)) {
+      stop("Could not move ", from, " to ", to, call. = FALSE)
+    }
+    file.remove(from)
+  }
+  invisible(to)
+}
+
+#' Read logs/plan.json, written by scripts/plan.R
+#'
+#' Stops if the plan is older than scope.yml or psu_metadata.parquet: run
+#' plan.R again then.
+read_plan <- function(path = here::here("logs", "plan.json"), db = db_dir()) {
+  if (!file.exists(path)) {
+    stop("No plan at ", path, ". Run Rscript scripts/plan.R first.",
+      call. = FALSE
+    )
+  }
+  plan <- jsonlite::read_json(path, simplifyVector = FALSE)
+  created <- as.POSIXct(plan$created, tz = "")
+  inputs <- c(
+    here::here("scripts/config/scope.yml"),
+    file.path(db, "psu_metadata.parquet")
+  )
+  newer <- inputs[file.mtime(inputs) > created]
+  if (length(newer) > 0) {
+    stop(
+      "The plan (", plan$created, ") is older than ",
+      paste(basename(newer), collapse = " and "),
+      ". Run Rscript scripts/plan.R again.",
+      call. = FALSE
+    )
+  }
+  plan
+}
+
+#' Work left for one table, from the plan
+#'
+#' Items whose output file is already in the manifest are dropped, so a step
+#' that stopped halfway can be run again and only does what is left.
+#'
+#' @param table Table name, e.g. `"psu_era5_t2m"`.
+#' @return A tibble, one row per output file: `table`, `country`, `tag` (NA
+#'   for a country's first file), `type` (`country`, `survey` or `dates`),
+#'   `units` (list of file_source / SurveyId), `date_from`, `date_to` (NA for
+#'   static tables) and `file` (relative to the warehouse root).
+pending_work <- function(table, plan = read_plan(), db = db_dir()) {
+  p <- Filter(function(x) identical(x$table, table), plan$tables)
+  items <- if (length(p) == 1) p[[1]]$work else list()
+  if (length(items) == 0) {
+    return(tibble::tibble(
+      table = character(), country = character(), tag = character(),
+      type = character(), units = list(), date_from = as.Date(character()),
+      date_to = as.Date(character()), file = character()
+    ))
+  }
+  out <- tibble::tibble(
+    table = table,
+    country = vapply(items, function(x) x$country, ""),
+    tag = vapply(items, function(x) x$tag %||% NA_character_, ""),
+    type = vapply(items, function(x) x$type, ""),
+    units = lapply(items, function(x) unlist(x$units)),
+    date_from = as.Date(vapply(items, function(x) x$date_from %||% NA_character_, "")),
+    date_to = as.Date(vapply(items, function(x) x$date_to %||% NA_character_, "")),
+    file = vapply(items, function(x) x$file, "")
+  )
+  out[!(out$file %in% read_segments(db)$file), ]
 }
 
 #' What one segment file covers, per unit
@@ -260,8 +357,12 @@ git_commit <- function() {
 read_scope <- function(path = here::here("scripts/config/scope.yml")) {
   scope <- yaml::read_yaml(path)
   for (s in names(scope$sources)) {
-    scope$sources[[s]]$date_start <- as.Date(scope$sources[[s]]$date_start)
-    scope$sources[[s]]$date_end <- as.Date(scope$sources[[s]]$date_end)
+    for (f in intersect(
+      c("date_start", "date_end", "base_date_end"),
+      names(scope$sources[[s]])
+    )) {
+      scope$sources[[s]][[f]] <- as.Date(scope$sources[[s]][[f]])
+    }
   }
   scope
 }

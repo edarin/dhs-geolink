@@ -13,6 +13,8 @@ packages <- c(
   "rnaturalearthdata",
   "here",
   "jsonlite",
+  "yaml",
+  "filelock",
   "geodata",
   "ncdf4",
   "zen4R",

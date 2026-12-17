@@ -3,60 +3,51 @@ source(here::here("scripts/R/setup.R"))
 source(here::here("scripts/R/ecmw_download.R"))
 load_env()
 
-create_map_cluster_grid <- F
 download <- T
 extract <- T
 check <- T
 
 # Which CDS timeseries dataset to pull: "era5" (2m temperature + total
 # precipitation, 0.1° grid) or "utci" (universal thermal climate index,
-# 0.25° grid). Both datasets are queried via the same CDS Toolbox "timeseries"
-# backend (point query -> nearest native grid point), so this script is
-# shared; only the config block below differs by dataset. Run the whole
-# script once per dataset by flipping this switch.
+# 0.25° grid), as the first CLI argument (default era5):
+#   Rscript scripts/01_download/ECMWF.R utci
+# Both datasets are queried via the same CDS "timeseries" backend (point
+# query -> nearest native grid point), so this script is shared; only the
+# config block below differs by dataset.
 #
-# ERA5-Land timeseries: 2m temperature and total precipitation at DHS cluster
-# locations. The CDS timeseries API returns the nearest 0.1-degree grid point
-# for each coordinate — one request per unique grid point (single location only).
-#
-# UTCI timeseries: universal thermal climate index, derived from ERA5 on a
-# 0.25-degree grid, at DHS cluster locations. Same request shape as ERA5-Land
-# timeseries, just a different dataset_short_name/variable/grid resolution.
+# What to download comes from logs/plan.json (run scripts/plan.R first): the
+# grid points of the clusters in a new survey or country, and every grid
+# point of a country when a year is added to scope.yml.
 #
 # Buffer logic (mirrors buffer_psu from scripts/R/daily_master_template.R):
 #   Urban clusters -> 2 km buffer  -> typically 1 grid point
 #   Rural clusters -> 10 km buffer -> typically 1-5 grid points
 # All grid points within the buffer are requested; their time series are averaged
-# in the extraction step.
+# in the join step.
 #
 # Strategy:
-#   1. Load cluster coordinates + urban/rural classification from parquet
-#   2. For each cluster, find all native-grid points within its buffer
-#      using an area-intersection check over a local 5x5 candidate grid
-#   3. Deduplicate grid points across all clusters
-#   4. One CDS request per unique grid point (full date_start-date_end range)
-#   5. Submit as a batch of up to 20 concurrent jobs via wf_request_batch()
+#   1. Add the clusters of new surveys to the cluster-to-gridpoint map
+#      (psu_<prefix>_gridpoint_map.parquet, many-to-many)
+#   2. List the grid point files the planned work needs: per grid point, a
+#      base file <prefix>_<lat>_<lon>.csv (date_start to base_date_end in
+#      scope.yml) and one file per later year, <prefix>_<lat>_<lon>_<year>.csv
+#   3. One CDS request per missing file, submitted in batches of up to 20
+#      concurrent jobs via wf_request_batch()
+#   4. Extract each download to <PREFIX>/parquet_points/<stem>.parquet and
+#      check it
 #
-# Output: <output_dir>/<prefix>_{lat}_{lon}.csv  (one file per unique grid point)
-# Join back to clusters via psu_<prefix>_gridpoint_map.parquet (many-to-many)
-#
-# This script only downloads, extracts and validates the per-gridpoint
-# timeseries. Joining them to DHS clusters into master parquet tables is
-# scripts/02_build_master_parquet/02_insert_era5.R (and its UTCI analog).
+# Joining them to DHS clusters is scripts/02_build_master_parquet/02_insert_era5.R.
 
 # --- Configuration -----------------------------------------------------------
 
-dataset <- "utci" # "era5" or "utci"
+cli_args <- commandArgs(trailingOnly = TRUE)
+dataset <- if (length(cli_args) >= 1) cli_args[1] else "era5"
+stopifnot(dataset %in% c("era5", "utci"))
 
-date_start <- "1980-01-01"
-date_end <- "2025-12-31"
-
-expected_rows <- as.integer(difftime(
-  as.POSIXct(paste(date_end, "23:00:00"), tz = "UTC"),
-  as.POSIXct(paste(date_start, "00:00:00"), tz = "UTC"),
-  units = "hours"
-)) +
-  1L
+source(here::here("scripts/R/segments.R"))
+scope_src <- read_scope()$sources[[dataset]]
+date_start <- scope_src$date_start
+base_date_end <- scope_src$base_date_end
 
 # Per-dataset config: CDS dataset name, variables, native grid resolution,
 # output filename prefix/precision, and loose sanity-check ranges (Kelvin for
@@ -94,8 +85,8 @@ name_digits <- dataset_config$name_digits
 valid_ranges <- dataset_config$valid_ranges
 raw_ext <- dataset_config$raw_ext
 
+# Same folder as 02_insert_era5.R reads from.
 output_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), toupper(file_prefix))
-output_dir <- file.path("../dhs-geolink_data/in", toupper(file_prefix))
 dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
 
 # CDS credentials — set ECMWF_USER (CDS user ID) and ECMWF_API_KEY (personal
@@ -113,122 +104,143 @@ if (length(keys) == 0) {
 }
 rm(env_all, user_vars, key_vars, has_pair)
 
-# --- Load cluster coordinates and find buffer grid points -------------------
+# --- Planned work -------------------------------------------------------------
 
-clusters <- read_parquet(
-  file.path(
-    Sys.getenv("DATA_OUT_FOLDER"),
-    "dhs_geolink_db",
-    "psu_metadata.parquet"
-  )
-) |>
-  select(file_source, DHSID, LATNUM, LONGNUM, URBAN_RURA) |>
-  mutate(buffer_m = ifelse(URBAN_RURA == "U", 2000, 10000))
+work <- dplyr::bind_rows(lapply(scope_src$tables, pending_work)) |>
+  dplyr::distinct(country, tag, .keep_all = TRUE)
+message(sprintf(
+  "%d output file(s) planned per variable (%s).",
+  nrow(work),
+  paste(scope_src$tables, collapse = ", ")
+))
 
-#--- Build cluster-to-gridpoint mapping ------------------------------------------------
+# --- Cluster-to-gridpoint map: add the clusters of new surveys ---------------
 
 grid_map_path <- file.path(
   Sys.getenv("DATA_OUT_FOLDER"),
   "dhs_geolink_db",
   sprintf("psu_%s_gridpoint_map.parquet", file_prefix)
 )
-
-if (create_map_cluster_grid) {
-  message("Building cluster-to-gridpoint mapping...")
-  cluster_grid_map <- build_cluster_grid_map(
-    clusters,
-    grid_resolution = grid_resolution
-  )
-  write_parquet(cluster_grid_map, grid_map_path)
+cluster_grid_map <- if (file.exists(grid_map_path)) {
+  read_parquet(grid_map_path)
 } else {
-  message("Loading existing cluster-to-gridpoint mapping from parquet...")
-  cluster_grid_map <- read_parquet(grid_map_path)
+  NULL
+}
+
+new_units <- setdiff(unique(unlist(work$units)), cluster_grid_map$file_source)
+if (length(new_units) > 0) {
+  clusters <- read_parquet(
+    file.path(
+      Sys.getenv("DATA_OUT_FOLDER"),
+      "dhs_geolink_db",
+      "psu_metadata.parquet"
+    )
+  ) |>
+    select(file_source, DHSID, LATNUM, LONGNUM, URBAN_RURA) |>
+    filter(file_source %in% new_units) |>
+    mutate(buffer_m = ifelse(URBAN_RURA == "U", 2000, 10000))
+  message(sprintf(
+    "Adding %d clusters of %d survey(s) to the gridpoint map...",
+    nrow(clusters),
+    length(new_units)
+  ))
+  cluster_grid_map <- bind_rows(
+    cluster_grid_map,
+    build_cluster_grid_map(clusters, grid_resolution = grid_resolution)
+  )
+  write_parquet_atomic(cluster_grid_map, grid_map_path)
 }
 
 parquet_points_dir <- file.path(output_dir, "parquet_points")
-# --- Build batch request list ------------------------------------------------
 
-cluster_grid_map_dedup <- cluster_grid_map |>
-  distinct(lat_snap, lon_snap)
+# --- Grid point files the planned work needs ---------------------------------
 
-message(sprintf(
-  "%d unique grid points to request from CDS compared to %d total points across all clusters (avg %.1f grid points/cluster).",
-  nrow(cluster_grid_map_dedup),
-  nrow(cluster_grid_map),
-  nrow(cluster_grid_map_dedup) / nrow(clusters)
-))
-
-
-# plot the grid points to request (optional)
-# cluster_grid_map_sf <- st_as_sf(
-#   cluster_grid_map_dedup,
-#   coords = c("lon_snap", "lat_snap"),
-#   crs = 4326
-# )
-
-# tm_shape(cluster_grid_map_sf) +
-#   tm_dots(size = 0.1, col = "blue") +
-#   tm_layout(main.title = "ERA5-Land grid points to request", main.title.size = 0.8)
-
-# --- Download ----------------------------------------------------------------
-
-build_pending_requests <- function() {
-  existing <- list.files(
-    output_dir,
-    pattern = paste0("^", file_prefix, "_.*\\.", raw_ext, "$")
+needed <- purrr::pmap(work, function(units, date_from, date_to, ...) {
+  tidyr::crossing(
+    cluster_grid_map |>
+      filter(file_source %in% units) |>
+      distinct(lat_snap, lon_snap),
+    point_chunks(date_from, date_to, date_start, base_date_end)
   )
-  existing <- sub(paste0("\\.", raw_ext, "$"), ".csv", existing)
-  pending <- cluster_grid_map_dedup |>
+}) |>
+  bind_rows() |>
+  distinct(lat_snap, lon_snap, year, .keep_all = TRUE)
+if (nrow(needed) > 0) {
+  needed <- needed |>
     mutate(
       target_file = lat_lon_to_name(
         lat_snap,
         lon_snap,
         prefix = file_prefix,
-        digits = name_digits
-      )
-    ) |>
-    filter(!(target_file %in% existing))
+        digits = name_digits,
+        year = year
+      ),
+      stem = sub("\\.csv$", "", target_file)
+    )
+} else {
+  needed$stem <- character()
+}
+message(sprintf(
+  "%d grid point file(s) needed (%d base, %d yearly).",
+  nrow(needed),
+  sum(is.na(needed$year)),
+  sum(!is.na(needed$year))
+))
+
+# --- Download ----------------------------------------------------------------
+
+# A file is done once its parquet point file exists, or downloaded but not
+# yet extracted while its raw file exists.
+build_pending_requests <- function() {
+  if (nrow(needed) == 0) {
+    return(list())
+  }
+  existing_raw <- sub(
+    paste0("\\.", raw_ext, "$"),
+    "",
+    list.files(output_dir, pattern = paste0("^", file_prefix, "_.*\\.", raw_ext, "$"))
+  )
+  existing_pts <- sub("\\.parquet$", "", list.files(parquet_points_dir, pattern = "\\.parquet$"))
+  pending <- needed |>
+    filter(!(stem %in% c(existing_raw, existing_pts)))
   message(sprintf(
     "%d requests to submit (%d already on disk).",
     nrow(pending),
-    nrow(cluster_grid_map_dedup) - nrow(pending)
+    nrow(needed) - nrow(pending)
   ))
-  df <- Map(
-    function(lat, lon, target_file) {
+  # The UTCI timeseries endpoint expects `date` as a single-element array
+  # (confirmed from its CDS API code sample); the ERA5-Land timeseries
+  # endpoint expects it as a plain string.
+  Map(
+    function(lat, lon, target_file, from, to) {
+      date_field <- sprintf("%s/%s", from, to)
       cds_request(
         location = list(latitude = lat, longitude = lon),
+        date = if (dataset == "utci") list(date_field) else date_field,
         target = target_file
       )
     },
     pending$lat_snap,
     pending$lon_snap,
-    pending$target_file
+    pending$target_file,
+    format(pending$from),
+    format(pending$to)
   )
-  return(df)
 }
 
 if (download) {
-  # The UTCI timeseries endpoint expects `date` as a single-element array
-  # (confirmed from its CDS API code sample); the ERA5-Land timeseries
-  # endpoint expects it as a plain string. Both accept the same shape for
-  # everything else (location/variable/data_format/target).
-  date_field <- sprintf("%s/%s", date_start, date_end)
-  if (dataset == "utci") {
-    date_field <- list(date_field)
-  }
-
   base_request <- list(
     dataset_short_name = dataset_short_name,
     variable = variables,
     location = list(latitude = 0, longitude = 0), # dynamic
-    date = date_field,
+    date = "placeholder", # dynamic: the file's date range
     data_format = "csv",
     target = "placeholder.csv"
   )
 
   cds_request <- wf_archetype(
     base_request,
-    dynamic_fields = c("location", "target")
+    dynamic_fields = c("location", "date", "target")
   )
   n_keys <- length(keys)
   plan(multisession, workers = n_keys)
@@ -338,11 +350,10 @@ extract_dir <- file.path(output_dir, "extracted")
 
 
 if (extract) {
-  raw_files <- list.files(
-    output_dir,
-    pattern = paste0("^", file_prefix, "_.*\\.", raw_ext, "$"),
-    full.names = TRUE
-  )
+  # Only the files the planned work needs; older raw files left in
+  # output_dir are not touched.
+  raw_files <- file.path(output_dir, paste0(needed$stem, ".", raw_ext))
+  raw_files <- raw_files[file.exists(raw_files)]
   extract_log_dir <- here::here("logs", sprintf("%s_extract", file_prefix))
   message(sprintf("Extracting %d %s files...", length(raw_files), raw_ext))
   plan(multisession, workers = 5)
@@ -355,7 +366,11 @@ if (extract) {
       parquet_points_dir = parquet_points_dir,
       log_dir = extract_log_dir,
       overwrite = FALSE,
-      expected_rows = expected_rows
+      # 24 rows per day of the file's own date range (base or one year)
+      expected_rows = function(stem) {
+        d <- point_file_dates(stem, date_start, base_date_end)
+        expected_point_rows(d$from, d$to)
+      }
     )
   })
 
@@ -365,23 +380,6 @@ if (extract) {
 } else {
   message("Skipping extraction. Set extract=TRUE to enable.")
 }
-
-# --- Shared: cluster-to-gridpoint map with string join key and country code ---
-
-cluster_grid_map_db <- cluster_grid_map |>
-  mutate(
-    file_stem = sub(
-      "\\.csv$",
-      "",
-      lat_lon_to_name(
-        lat_snap,
-        lon_snap,
-        prefix = file_prefix,
-        digits = name_digits
-      )
-    ),
-    country = substr(DHSID, 1, 2)
-  )
 
 # --- Check: verify all parquet point files exist and have valid schema --------
 
@@ -399,7 +397,7 @@ if (check) {
     recursive = TRUE
   )
 
-  unique_stems <- cluster_grid_map_db |> distinct(file_stem) |> pull(file_stem)
+  unique_stems <- needed$stem
   message(sprintf(
     "Checking %d unique grid point files...",
     length(unique_stems)
@@ -463,6 +461,7 @@ if (check) {
           # contain blank hourly values (e.g. all of 1988-09-30 for UTCI),
           # which 02_insert_era5.R handles by renormalising weights. They are
           # logged here and summarised in partial_na.csv.
+          unlink(file.path(check_log_dir, "failed", paste0(stem, ".log")))
           writeLines(
             c(
               paste0("stem: ", stem),
@@ -515,16 +514,6 @@ if (check) {
     ))
   }
   writeLines(bad_stems, file.path(check_log_dir, "bad_stems.txt"))
-  cluster_grid_map_db_failed <- cluster_grid_map_db |>
-    filter(file_stem %in% bad_stems)
-  # tmap_mode('view')
-  # tm_shape(st_as_sf(
-  #   cluster_grid_map_db_failed,
-  #   coords = c("lon_snap", "lat_snap"),
-  #   crs = 4326
-  # )) +
-  #   tm_dots(size = 1, col = "red") +
-  #   tm_layout(main.title = "ERA5-Land grid points with bad parquet schema")
 } else {
   message("Skipping check. Set check=TRUE to enable.")
 }

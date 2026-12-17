@@ -85,9 +85,77 @@ build_cluster_grid_map <- function(clusters, grid_resolution = 0.1) {
 #'
 #' @param digits Decimal places to format lat/lon to. Use enough to keep grid
 #'   points distinct: 1 is fine for a 0.1° grid, use 2 for a 0.25° grid.
-lat_lon_to_name <- function(lat, lon, prefix = "era5", digits = 1) {
+#' @param year NA (default) for the base file (date_start to base_date_end in
+#'   scope.yml), or a year for a file holding that calendar year only
+#'   ("era5_m5.0_12.3_2026.csv").
+lat_lon_to_name <- function(lat, lon, prefix = "era5", digits = 1, year = NA) {
   fmt <- function(x) gsub("-", "m", sprintf(paste0("%.", digits, "f"), x))
-  paste0(prefix, "_", fmt(lat), "_", fmt(lon), ".csv")
+  suffix <- ifelse(is.na(year), "", paste0("_", year))
+  paste0(prefix, "_", fmt(lat), "_", fmt(lon), suffix, ".csv")
+}
+
+#' Grid point files needed to cover a date range
+#'
+#' Each grid point has a base file (date_start to base_date_end) and one file
+#' per later calendar year.
+#'
+#' @return A tibble with `year` (NA = base file), `from`, `to`.
+point_chunks <- function(date_from, date_to, date_start, base_date_end) {
+  date_from <- as.Date(date_from)
+  date_to <- as.Date(date_to)
+  out <- tibble::tibble(
+    year = integer(),
+    from = as.Date(character()),
+    to = as.Date(character())
+  )
+  if (date_from <= base_date_end) {
+    out <- tibble::add_row(
+      out,
+      year = NA_integer_, from = as.Date(date_start), to = as.Date(base_date_end)
+    )
+  }
+  if (date_to > base_date_end) {
+    years <- seq(
+      as.integer(format(max(date_from, base_date_end + 1), "%Y")),
+      as.integer(format(date_to, "%Y"))
+    )
+    out <- tibble::add_row(
+      out,
+      year = years,
+      from = as.Date(sprintf("%d-01-01", years)),
+      to = as.Date(sprintf("%d-12-31", years))
+    )
+  }
+  out
+}
+
+#' Dates held by a grid point file, from its name
+#'
+#' @param stem File name without extension, e.g. "era5_m5.0_12.3" or
+#'   "era5_m5.0_12.3_2026".
+#' @return A list with `from` and `to` (Dates), vectorised over `stem`.
+point_file_dates <- function(stem, date_start, base_date_end) {
+  year <- suppressWarnings(as.integer(sub("^.*_([0-9]{4})$", "\\1", stem)))
+  year[!grepl("_[0-9]{4}$", stem)] <- NA
+  list(
+    from = as.Date(ifelse(is.na(year), format(as.Date(date_start)), sprintf("%d-01-01", year))),
+    to = as.Date(ifelse(is.na(year), format(as.Date(base_date_end)), sprintf("%d-12-31", year)))
+  )
+}
+
+#' Hourly rows expected in a grid point file
+expected_point_rows <- function(from, to) {
+  as.integer(as.Date(to) - as.Date(from) + 1L) * 24L
+}
+
+#' Write a parquet file through a temporary name
+write_parquet_atomic <- function(df, path) {
+  tmp <- paste0(path, ".tmp")
+  arrow::write_parquet(df, tmp)
+  if (!file.rename(tmp, path)) {
+    stop("Could not replace ", path, call. = FALSE)
+  }
+  invisible(path)
 }
 
 #' Extract one downloaded CDS timeseries file and write a long-format parquet.
@@ -118,6 +186,9 @@ process_gridpoint_file <- function(
 ) {
   stem <- sub(paste0("\\.", raw_ext, "$"), "", basename(raw_path))
   out_path <- file.path(parquet_points_dir, paste0(stem, ".parquet"))
+  if (is.function(expected_rows)) {
+    expected_rows <- expected_rows(stem)
+  }
   raw_name <- basename(raw_path)
   extract_dir <- file.path(extract_dir, stem)
 
