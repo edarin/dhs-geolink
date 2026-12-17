@@ -98,7 +98,7 @@ link_birth_exposure <- function(var) {
     # threads means less overshoot (same fix as 02_insert_era5.R). temp_
     # directory lets whatever doesn't fit in memory_limit spill to disk.
     spill_dir <- file.path(
-      Sys.getenv("ERA5_SPILL_DIR"),
+      Sys.getenv("SPILL_DIR"),
       "duckdb_spill",
       "br_dob_exposure",
       sprintf("%s_%s", var, cc)

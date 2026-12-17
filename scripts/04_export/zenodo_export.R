@@ -61,7 +61,7 @@ export_base <- Sys.getenv(
   file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_zenodo")
 )
 spill_dir <- file.path(
-  Sys.getenv("ERA5_SPILL_DIR", tempdir()),
+  Sys.getenv("SPILL_DIR", tempdir()),
   "zenodo_export_spill"
 )
 stopifnot(dir.exists(db_base))
