@@ -223,6 +223,22 @@ work_file <- function(tbl, country, tag = NA) {
   }
 }
 
+#' Births that a longer exposure table may add to
+#'
+#' When an exposure table is extended, births near its old end can gain their
+#' week 0 or month 0, and later ones become eligible. Births up to a month
+#' before the old end are included, in case its last days had no data.
+#'
+#' @param old_end Last date of the exposure table before.
+#' @return The earliest month of birth to look at, as a DHS century month code
+#'   (to compare with b3).
+topup_from_cmc <- function(old_end) {
+  as.integer(
+    (as.integer(format(old_end, "%Y")) - 1900L) * 12L +
+      as.integer(format(old_end, "%m")) - 1L
+  )
+}
+
 #' Move a finished file into place
 #'
 #' Build steps write to a temporary name next to the target, then move it, so
@@ -273,7 +289,8 @@ read_plan <- function(path = here::here("logs", "plan.json"), db = db_dir()) {
 #'
 #' @param table Table name, e.g. `"psu_era5_t2m"`.
 #' @return A tibble, one row per output file: `table`, `country`, `tag` (NA
-#'   for a country's first file), `type` (`country`, `survey` or `dates`),
+#'   for a country's first file), `type` (`country`, `survey`, `dates` or
+#'   `topup`),
 #'   `units` (list of file_source / SurveyId), `date_from`, `date_to` (NA for
 #'   static tables) and `file` (relative to the warehouse root).
 pending_work <- function(table, plan = read_plan(), db = db_dir()) {

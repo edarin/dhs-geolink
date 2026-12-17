@@ -12,9 +12,11 @@
 #   - missing surveys: in scope, but in no segment yet;
 #   - missing dates (daily tables): dates in scope that a covered survey
 #     lacks, e.g. a year added to scope.yml;
-#   - birth top-ups (birth tables): segments built when the exposure table
-#     ended earlier than it does now, so births near the old end may now
-#     qualify;
+#   - birth top-ups (birth tables): surveys built when the exposure table
+#     ended earlier than it does now, with births near or after the old end:
+#     they may now qualify, or gain their week 0 / month 0;
+#   - waiting (birth tables): surveys whose births are there, but whose
+#     exposure (every date in scope) or climatology is not built yet;
 #   - partial surveys: fewer clusters than in psu_metadata. Usually expected
 #     (clusters without usable grid points); listed, not counted as work;
 #   - files on disk that are not in the manifest.
@@ -31,6 +33,18 @@ offline <- "--offline" %in% args
 scope_arg <- match("--scope", args)
 
 db <- db_dir()
+print_data_paths(
+  Reads = c(
+    "what to cover" = if (is.na(scope_arg)) {
+      here::here("scripts/config/scope.yml")
+    } else {
+      args[scope_arg + 1]
+    },
+    "what is built" = db
+  ),
+  Writes = c("the plan" = here::here("logs", "plan.json"))
+)
+
 scope <- if (is.na(scope_arg)) read_scope() else read_scope(args[scope_arg + 1])
 tables <- pipeline_tables()
 segments <- read_segments(db)
@@ -192,33 +206,41 @@ work_item <- function(tbl, country, tag, type, units, date_from, date_to) {
   )
 }
 
-# Work items of a cluster table (daily or static):
+# Work items for missing surveys:
 #   - country: the country has no file of this table yet, all its missing
 #     surveys go into its untagged first file;
-#   - survey: a survey added to a country that has files, tagged by SurveyId;
-#   - dates (daily): a missing year for the covered surveys of a country,
-#     tagged y<year>. Only whole calendar years are planned.
-skipped_gaps <- list()
-cluster_work <- function(tbl, p, segs) {
-  src <- if (tbl$kind == "daily") scope$sources[[tbl$source]] else NULL
+#   - survey: a survey added to a country that has files, tagged by SurveyId.
+# The units of an item are file_source for cluster tables, SurveyId for br_dhs.
+survey_work <- function(tbl, p, segs, src = NULL) {
   items <- list()
-
-  miss <- scoped_units[scoped_units$file_source %in% p$missing_units, ]
+  miss <- scoped_units[scoped_units[[tbl$unit]] %in% p$missing_units, ]
   for (cc in sort(unique(miss$country))) {
     m <- miss[miss$country == cc, ]
     if (!any(segs$country == cc)) {
       items[[length(items) + 1]] <- work_item(
-        tbl, cc, NA, "country", m$file_source, src$date_start, src$date_end
+        tbl, cc, NA, "country", unique(m[[tbl$unit]]),
+        src$date_start, src$date_end
       )
       next
     }
     for (sid in sort(unique(m$SurveyId))) {
       items[[length(items) + 1]] <- work_item(
-        tbl, cc, sid, "survey", m$file_source[m$SurveyId == sid],
+        tbl, cc, sid, "survey", unique(m[[tbl$unit]][m$SurveyId == sid]),
         src$date_start, src$date_end
       )
     }
   }
+  items
+}
+
+# Work items of a cluster table (daily or static): those for missing surveys,
+# and for daily tables
+#   - dates: a missing year for the covered surveys of a country, tagged
+#     y<year>. Only whole calendar years are planned.
+skipped_gaps <- list()
+cluster_work <- function(tbl, p, segs) {
+  src <- if (tbl$kind == "daily") scope$sources[[tbl$source]] else NULL
+  items <- survey_work(tbl, p, segs, src)
 
   for (g in p$date_gaps) {
     from <- as.Date(g$from)
@@ -244,6 +266,34 @@ cluster_work <- function(tbl, p, segs) {
   items
 }
 
+# Work items of a birth exposure table: those for missing surveys, and
+#   - topup: one per country, for the surveys in p$topup_units, tagged by the
+#     year the exposure table now ends in.
+birth_work <- function(tbl, p, segs, exposure_end) {
+  items <- survey_work(tbl, p, segs)
+  cc_units <- split(p$topup_units, unit_country(p$topup_units))
+  for (cc in sort(names(cc_units))) {
+    end <- exposure_end$exposure_to[exposure_end$country == cc]
+    items[[length(items) + 1]] <- work_item(
+      tbl, cc, paste0("y", format(end, "%Y")), "topup", cc_units[[cc]],
+      NULL, NULL
+    )
+  }
+  items
+}
+
+# Latest month of birth (b3) per survey. Only read when an exposure table has
+# been extended.
+last_births <- function(table) {
+  files <- unique(segments$file[segments$table == table])
+  con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbGetQuery(con, sprintf(
+    "SELECT SurveyId AS unit, max(b3) AS last_b3 FROM read_parquet([%s]) GROUP BY 1",
+    paste0("'", file.path(db, files), "'", collapse = ", ")
+  ))
+}
+
 plan_table <- function(tbl) {
   segs <- segments[segments$table == tbl$table, ]
   on_disk <- table_files(tbl, db)
@@ -257,29 +307,44 @@ plan_table <- function(tbl) {
     missing_units = character(),
     date_gaps = list(),
     topup_units = character(),
+    waiting_units = character(),
     partial_units = character()
   )
 
   if (tbl$kind %in% c("daily", "static")) {
     expected <- scoped_units$file_source
   } else if (tbl$table == "br_dhs") {
-    # Known only from the DHS inventory: surveys with a BR file and GPS data
+    # Known only from the DHS inventory: surveys with a BR file whose clusters
+    # are in psu_metadata
     expected <- if (isTRUE(dhs$checked)) {
-      c(covered_units("br_dhs"), dhs$new_br$SurveyId)
+      c(
+        covered_units("br_dhs"),
+        intersect(dhs$new_br$SurveyId, scoped_units$SurveyId)
+      )
     } else {
       covered_units("br_dhs")
     }
   } else if (tbl$table == "br_dhs_dob") {
-    # The subset of br_dhs with exact dates of birth: DHS_br.R decides.
+    # The subset of br_dhs with exact dates of birth. DHS_br.R writes it along
+    # with br_dhs, and records br_dhs last: a survey in br_dhs but not here has
+    # no exact dates, so nothing is ever missing.
     expected <- covered_units("br_dhs_dob")
   } else {
-    expected <- intersect(
-      covered_units(tbl$births_from),
-      surveys_covered_in(tbl$exposure)
+    with_births <- intersect(
+      covered_units(tbl$births_from), scoped_units$SurveyId
     )
+    expected <- intersect(with_births, surveys_covered_in(tbl$exposure))
     if (!is.na(tbl$climatology)) {
       expected <- intersect(expected, surveys_covered_in(tbl$climatology))
     }
+    # Which births are eligible depends on the first and last date of the
+    # country's whole exposure table, so it has to be complete.
+    gap_units <- unlist(lapply(
+      table_plans[[tbl$exposure]]$date_gaps, function(g) g$units
+    ))
+    gap_countries <- if (length(gap_units) > 0) unique(unit_country(gap_units))
+    expected <- expected[!(unit_country(expected) %in% gap_countries)]
+    out$waiting_units <- sort(setdiff(with_births, c(expected, segs$unit)))
   }
   missing <- setdiff(expected, segs$unit)
   missing <- missing[
@@ -313,19 +378,32 @@ plan_table <- function(tbl) {
     }
   }
 
-  if (tbl$kind == "births" && nrow(segs) > 0) {
+  if (tbl$kind == "births") {
     exposure_end <- segments[segments$table == tbl$exposure, ] |>
       dplyr::group_by(country) |>
       dplyr::summarise(exposure_to = max(date_to), .groups = "drop")
     stale <- segs |>
-      dplyr::filter(n > 0) |>
+      dplyr::filter(unit %in% expected) |>
+      dplyr::summarise(
+        source_date_to = max(source_date_to),
+        .by = c(country, unit)
+      ) |>
       dplyr::inner_join(exposure_end, by = "country") |>
-      dplyr::filter(is.na(source_date_to) | source_date_to < exposure_to)
-    out$topup_units <- sort(unique(stale$unit))
+      dplyr::filter(source_date_to < exposure_to)
+    if (nrow(stale) > 0) {
+      stale <- stale |>
+        dplyr::inner_join(last_births(tbl$births_from), by = "unit") |>
+        dplyr::filter(last_b3 >= topup_from_cmc(source_date_to))
+    }
+    out$topup_units <- sort(stale$unit)
   }
 
   out$work <- if (out$registered && tbl$kind %in% c("daily", "static")) {
     cluster_work(tbl, out, segs)
+  } else if (out$registered && tbl$table == "br_dhs") {
+    survey_work(tbl, out, segs)
+  } else if (out$registered && tbl$kind == "births") {
+    birth_work(tbl, out, segs, exposure_end)
   } else {
     list()
   }
@@ -337,10 +415,11 @@ plan_table <- function(tbl) {
   out
 }
 
-table_plans <- lapply(seq_len(nrow(tables)), function(i) {
-  plan_table(tables[i, ])
-})
-names(table_plans) <- tables$table
+# In build order: the plan of a birth table looks at that of its exposure table.
+table_plans <- list()
+for (i in seq_len(nrow(tables))) {
+  table_plans[[tables$table[i]]] <- plan_table(tables[i, ])
+}
 
 # --- Report ------------------------------------------------------------------
 
@@ -397,6 +476,8 @@ for (p in table_plans) {
     "NOT REGISTERED"
   } else if (p$has_work) {
     "TO DO"
+  } else if (length(p$waiting_units) > 0) {
+    "waiting"
   } else {
     "up to date"
   }
@@ -418,6 +499,15 @@ for (p in table_plans) {
       g$to,
       length(g$units),
       show_units(g$units, 4)
+    ))
+  }
+  if (length(p$waiting_units) > 0) {
+    tbl <- tables[tables$table == p$table, ]
+    cat(sprintf(
+      "  waiting for %s (%d): %s\n",
+      paste(na.omit(c(tbl$exposure, tbl$climatology)), collapse = " and "),
+      length(p$waiting_units),
+      show_units(p$waiting_units)
     ))
   }
   if (length(p$topup_units) > 0) {
@@ -482,7 +572,7 @@ if (length(not_registered) > 0) {
 # them into plain strings).
 as_array <- function(x) as.list(as.character(x))
 json_table <- function(p) {
-  for (f in c("unregistered_files", "missing_units", "topup_units", "partial_units")) {
+  for (f in c("unregistered_files", "missing_units", "topup_units", "waiting_units", "partial_units")) {
     p[[f]] <- as_array(p[[f]])
   }
   p$date_gaps <- lapply(p$date_gaps, function(g) {
