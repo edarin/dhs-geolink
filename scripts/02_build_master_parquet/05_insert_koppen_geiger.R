@@ -3,6 +3,7 @@ source(here::here("scripts/R/setup.R"))
 source(here::here("scripts/R/daily_master_template.R"))
 source(here::here("scripts/R/extract_categorical.R"))
 source(here::here("scripts/R/koppen_geiger.R"))
+source(here::here("scripts/R/segments.R"))
 load_env()
 
 # Classifies every DHS cluster in psu_metadata with the Beck et al. (2023)
@@ -18,39 +19,61 @@ load_env()
 # Water cells are NA in the source and excluded from the shares
 # (kg_valid_frac = share of the buffer that is land).
 #
-# Output, under DATA_OUT_FOLDER/dhs_geolink_db/:
-#   psu_koppenGeiger/KG_<CC>.parquet            one row per cluster x period
-#   psu_koppenGeiger_frac/KG_FRAC_<CC>.parquet  one row per cluster x period x class
-#   psu_koppenGeiger_metadata.parquet             class code -> name/colour lookup
+# What to build comes from logs/plan.json (run scripts/plan.R first). Each
+# planned file is one segment of the table (see scripts/R/segments.R), and
+# holds only the item's clusters (each cluster is classified on its own):
+#   psu_koppenGeiger/KG_<CC>[_<tag>].parquet            one row per cluster x period
+#   psu_koppenGeiger_frac/KG_FRAC_<CC>[_<tag>].parquet  one row per cluster x period x class
+# no tag for a country's first file, the survey (GN2024DHS) for later ones.
+# Both files of an item are written, then recorded in
+# dhs_geolink_db/_segments.csv. Also written, every run:
+#   koppenGeiger_metadata.parquet               class code -> name/colour lookup
 #
-# Resumable: countries whose two output files already exist are skipped
-# (set overwrite = TRUE to rebuild, e.g. after adding clusters or periods).
-# Optional CLI argument: comma-separated country codes to rebuild only
-# those (always overwritten), e.g. Rscript 05_insert_koppen_geiger.R AL,NG
+# Resumable: items already recorded are skipped. Optional CLI argument:
+# comma-separated country codes to restrict the run to, e.g.
+#   Rscript scripts/02_build_master_parquet/05_insert_koppen_geiger.R AL,NG
 
 # Must match the layers extracted by scripts/01_download/KoppenGeiger.R.
 scenarios <- "historical"
 resolution <- "0p00833333"
-overwrite <- FALSE
 # Clusters whose buffer has no land (small islands) take the class of the
 # nearest land cell within this radius - see kg_classify_clusters().
 max_nearest_km <- 100
-workers <- 4 # countries processed in parallel
+workers <- 4 # items processed in parallel
 
 cli_args <- commandArgs(trailingOnly = TRUE)
-countries_filter <- if (length(cli_args) >= 1) {
-  strsplit(cli_args[1], ",")[[1]]
+only_countries <- if (length(cli_args) >= 1) {
+  toupper(strsplit(cli_args[1], ",")[[1]])
 } else {
   NULL
 }
 
 kg_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "Koppen-Geiger")
 exdir <- file.path(kg_dir, "extracted")
-db_dir <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
-out_dir <- file.path(db_dir, "psu_koppenGeiger")
-frac_dir <- file.path(db_dir, "psu_koppenGeiger_frac")
+db_base <- db_dir()
+tables <- pipeline_tables()
+kg_tbl <- tables[tables$table == "psu_koppenGeiger", ]
+frac_tbl <- tables[tables$table == "psu_koppenGeiger_frac", ]
+out_dir <- file.path(db_base, kg_tbl$dir)
+frac_dir <- file.path(db_base, frac_tbl$dir)
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 dir.create(frac_dir, showWarnings = FALSE, recursive = TRUE)
+
+print_data_paths(
+  Reads = c(
+    "maps" = kg_dir,
+    "clusters" = file.path(db_base, "psu_metadata.parquet"),
+    "plan" = here::here("logs", "plan.json")
+  ),
+  Writes = c(
+    "class per cluster" = out_dir,
+    "share of each class" = frac_dir,
+    "class names" = file.path(db_base, "koppenGeiger_metadata.parquet"),
+    "imputation table" = here::here("README.md"),
+    "manifest" = segments_path(db_base)
+  ),
+  Logs = here::here("logs", "koppen_geiger")
+)
 
 layers <- kg_unzip(
   file.path(kg_dir, kg_zip_name),
@@ -58,69 +81,104 @@ layers <- kg_unzip(
   layers = kg_layers(scenarios, resolution)
 )
 legend <- kg_read_legend(file.path(exdir, "legend.txt"))
-write_parquet(legend, file.path(db_dir, "koppenGeiger_metadata.parquet"))
+write_parquet(legend, file.path(db_base, "koppenGeiger_metadata.parquet"))
 
-psu <- read_parquet(file.path(db_dir, "psu_metadata.parquet")) |>
+psu <- read_parquet(file.path(db_base, "psu_metadata.parquet")) |>
   select(DHSID, file_source, LATNUM, LONGNUM, URBAN_RURA) |>
   mutate(country = substr(DHSID, 1, 2))
 
-countries <- sort(unique(psu$country))
-if (!is.null(countries_filter)) {
-  countries <- intersect(countries, countries_filter)
+# One item per (country, tag), with the tables that still need it: e.g. if a
+# run recorded KG_GN_GN2024DHS but failed on KG_FRAC_GN_GN2024DHS, only the
+# FRAC file is written again (a recorded segment is never rewritten).
+work <- bind_rows(pending_work(kg_tbl$table), pending_work(frac_tbl$table))
+if (!is.null(only_countries)) {
+  work <- work[work$country %in% only_countries, ]
 }
-
-out_path <- function(cc) file.path(out_dir, sprintf("KG_%s.parquet", cc))
-frac_path <- function(cc) file.path(frac_dir, sprintf("KG_FRAC_%s.parquet", cc))
-is_done <- function(path) file.exists(path) && file.size(path) > 0
-
-todo <- Filter(
-  function(cc) overwrite || !is.null(countries_filter) || !(is_done(out_path(cc)) && is_done(frac_path(cc))),
-  countries
-)
+if (nrow(work) > 0) {
+  work <- work |>
+    group_by(country, tag) |>
+    summarise(units = units[1], tables = list(table), .groups = "drop")
+}
 message(sprintf(
-  "Koppen-Geiger: %d layers x %d countries to build (%d already done).",
+  "Koppen-Geiger: %d layers x %d item(s) to build.",
   nrow(layers),
-  length(todo),
-  length(countries) - length(todo)
+  nrow(work)
 ))
 
 log_dir <- here::here("logs", "koppen_geiger")
 dir.create(file.path(log_dir, "failed"), showWarnings = FALSE, recursive = TRUE)
 
-# Write to a temporary name then rename, so an interrupted run never leaves
-# a partial file that is_done() would treat as complete.
+# Write to a temporary name in the table folder, then move into place: the
+# real path never holds a partial file.
 write_atomic <- function(df, path) {
-  tmp <- paste0(path, ".tmp")
+  tmp <- file.path(dirname(path), paste0(".tmp_", basename(path)))
   write_parquet(df, tmp)
-  file.rename(tmp, path)
+  move_into_place(tmp, path)
 }
+
+work_items <- split(work, seq_len(nrow(work)))
 
 plan(multisession, workers = workers)
 status <- future_lapply(
-  todo,
-  function(cc) {
+  work_items,
+  function(item) {
+    cc <- item$country
+    tag <- item$tag
+    units <- item$units[[1]]
+    label <- paste0(cc, ifelse(is.na(tag), "", paste0("_", tag)))
     tryCatch(
       {
+        item_psu <- filter(psu, country == cc, file_source %in% units)
         res <- kg_classify_clusters(
-          psu = filter(psu, country == cc),
+          psu = item_psu,
           layers = layers,
           legend = legend,
           country = cc,
           max_nearest_km = max_nearest_km
         )
-        write_atomic(arrange(res$summary, period, DHSID), out_path(cc))
-        write_atomic(arrange(res$fractions, period, DHSID), frac_path(cc))
-        unlink(file.path(log_dir, "failed", paste0(cc, ".log")))
+        # One summary row per cluster x layer, for exactly the item's units
+        n_clusters <- item_psu |>
+          distinct(DHSID, file_source) |>
+          count(unit = file_source)
+        if (nrow(res$summary) != sum(n_clusters$n) * nrow(layers)) {
+          stop(sprintf(
+            "%d summary rows, expected %d clusters x %d layers",
+            nrow(res$summary),
+            sum(n_clusters$n),
+            nrow(layers)
+          ))
+        }
+        if (!setequal(n_clusters$unit, units)) {
+          stop("clusters of the item's units not all in psu_metadata")
+        }
+        outputs <- list(
+          list(tbl = kg_tbl, df = res$summary),
+          list(tbl = frac_tbl, df = res$fractions)
+        )
+        for (t in outputs) {
+          if (!(t$tbl$table %in% item$tables[[1]])) {
+            next
+          }
+          rel_path <- work_file(t$tbl, cc, tag)
+          write_atomic(arrange(t$df, period, DHSID), file.path(db_base, rel_path))
+          record_segment(
+            table = t$tbl$table,
+            file = rel_path,
+            country = cc,
+            coverage = n_clusters
+          )
+        }
+        unlink(file.path(log_dir, "failed", paste0(label, ".log")))
         "ok"
       },
       error = function(e) {
         writeLines(
           c(
-            paste0("country: ", cc),
+            paste0("item: ", label),
             paste0("error: ", conditionMessage(e)),
             paste0("timestamp: ", Sys.time())
           ),
-          file.path(log_dir, "failed", paste0(cc, ".log"))
+          file.path(log_dir, "failed", paste0(label, ".log"))
         )
         "failed"
       }
@@ -131,6 +189,7 @@ status <- future_lapply(
 plan(sequential)
 
 status <- unlist(status)
+labels <- paste0(work$country, ifelse(is.na(work$tag), "", paste0("_", work$tag)))
 message(sprintf(
   "Koppen-Geiger done: %d OK, %d failed%s.",
   sum(status == "ok"),
@@ -138,7 +197,7 @@ message(sprintf(
   if (any(status == "failed")) {
     sprintf(
       " (%s - see %s)",
-      paste(todo[status == "failed"], collapse = ", "),
+      paste(labels[status == "failed"], collapse = ", "),
       file.path(log_dir, "failed")
     )
   } else {
@@ -146,10 +205,10 @@ message(sprintf(
   }
 ))
 # --- Document the nearest-land imputation in README.md ----------------------
-# Summarised over every country file on disk (not just this run), so a
-# partial rebuild still leaves the README describing the whole table.
+# Summarised over every segment of the table (not just this run), so the
+# README describes the whole table.
 
-kg_all <- open_dataset(out_dir) |>
+kg_all <- open_dataset(table_files(kg_tbl, db_base)$path) |>
   select(
     DHSID,
     file_source,
@@ -164,7 +223,7 @@ kg_all <- open_dataset(out_dir) |>
 no_land <- kg_all |>
   filter(is.na(kg_majority_source) | kg_majority_source == "nearest_land") |>
   left_join(
-    read_parquet(file.path(db_dir, "psu_metadata.parquet")) |>
+    read_parquet(file.path(db_base, "psu_metadata.parquet")) |>
       select(DHSID, file_source, SurveyId),
     by = c("DHSID", "file_source")
   ) |>
