@@ -3,7 +3,7 @@ source(here::here("scripts/R/setup.R"))
 ## Set up your DHS credentials
 load_env()
 
-download <- F
+download <- T
 
 # Set up processing log (used whether or not we download)
 dir.create(
@@ -94,7 +94,7 @@ for (filename in gps_datasets$FileName) {
       Sys.getenv("DATA_IN_FOLDER"),
       "rdhs_cache",
       "datasets",
-      str_replace(filename, "ZIP$", "rds")
+      str_replace(filename, "(?i)zip$", "rds")
     ))
   ) {
     message("✓ Already downloaded: ", filename)
@@ -203,7 +203,10 @@ gps_data_clean <- gps_data |>
   # Country code from the DHSID prefix rather than DHSCC: in IAGE71FL the
   # Rajasthan clusters (DHSCLUST 290001-291736) carry DHSCC = "IN" (the FIPS
   # code) instead of "IA". DHSCC is kept only for rows without a DHSID.
-  mutate(DHS_CountryCode = coalesce(substr(DHSID, 1, 2), DHSCC), .after = DHSID) |>
+  mutate(
+    DHS_CountryCode = coalesce(substr(DHSID, 1, 2), DHSCC),
+    .after = DHSID
+  ) |>
   select(-DHSCC)
 
 missing_gps_data <- gps_data_clean |>
