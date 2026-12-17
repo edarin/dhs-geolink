@@ -1,182 +1,197 @@
 # LGHAP Data Download and Climate Extraction
-# Downloads LGHAP monthly archives, processes them one zip at a time:
-#   1. verify file count matches days in month
-#   2. extract nc files
-#   3. extract daily values for all DHS countries
-#   4. delete nc files to free storage
-#   5. log progress
-# Writes one parquet per country per month to DATA_IN_FOLDER/LGHAP/monthly.
-# Joining those monthly files into the lghap_pm25/lghap_aod master parquet
-# tables is scripts/02_build_master_parquet/03_insert_lghap.R.
+#
+# Extracts daily LGHAP PM2.5 / AOD values (mean, min, max over each cluster's
+# buffer) for the work items of psu_lghap_pm25 / psu_lghap_aod in
+# logs/plan.json (run scripts/plan.R first). Each item gets one file per
+# month in DATA_IN_FOLDER/LGHAP/monthly/lghap_<VAR>/:
+#   <CountryName>_<YYYYMM>.parquet              a country's first file
+#   <CountryName>_<YYYYMM>_<SurveyId>.parquet   a survey added later
+#   <CountryName>_<YYYYMM>_y<year>.parquet      a year added later
+# scripts/02_build_master_parquet/03_insert_lghap.R joins an item's monthly
+# files into one segment of the table and records it in the manifest.
+#
+# Work is done one zip (one variable-month) at a time, in parallel:
+#   1. find the month's daily .nc files: the extracted folder if complete,
+#      else unzip, else download the zip first
+#   2. read each day's raster once and extract it for every item that needs
+#      the month
+#   3. write one monthly file per item (temporary name, then moved into
+#      place, so an existing file is always complete)
+# A run that stops halfway can be run again: (month, item) pairs whose
+# monthly file exists are skipped.
+#
+# Optional CLI arguments: variable (PM25, AOD or all) and comma-separated
+# DHS country codes, e.g. Rscript LGHAP.R PM25 GN,KE
 
 source(here::here("scripts/R/setup.R"))
 source(here::here("scripts/R/lghap_download.R"))
 source(here::here("scripts/R/daily_master_template.R"))
+source(here::here("scripts/R/segments.R"))
 
 load_env()
 
-download <- FALSE
-sexratio_drive <- T
+# Never delete zips or extracted .nc files (TRUE on the SEXRATIO drive, where
+# they are kept for re-extraction). FALSE deletes a month's .nc files, and
+# its zip, once every item of the month is written.
+keep_sources <- TRUE
 
-# One-off re-run for countries that gained a new survey after the original
-# full extraction (e.g. Ethiopia's 2024/2025 survey, DHSID prefix ET2024).
-# NULL processes every country as usual, using the normal log-based skip.
-# When set, the "already done" check below instead looks at whether the
-# country's existing monthly file already contains new_survey_prefix, since
-# every zip is already logged as "processed" from the original full run
-# and would otherwise be skipped entirely.
-countries_filter <- "Ethiopia"
-new_survey_prefix <- "ET2024"
+lghap_tables <- c(PM25 = "psu_lghap_pm25", AOD = "psu_lghap_aod")
 
-if (sexratio_drive) {
-  Sys.setenv(DATA_IN_FOLDER = "/mnt/ndph/SEXRATIO/data/in")
+cli_args <- commandArgs(trailingOnly = TRUE)
+vars <- if (length(cli_args) >= 1 && toupper(cli_args[1]) != "ALL") {
+  toupper(cli_args[1])
+} else {
+  names(lghap_tables)
+}
+stopifnot(all(vars %in% names(lghap_tables)))
+
+lghap_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP")
+monthly_base <- file.path(lghap_dir, "monthly")
+logs_dir <- file.path(lghap_dir, "logs", "plan")
+
+print_data_paths(
+  Reads = c(
+    "planned work" = here::here("logs", "plan.json"),
+    "clusters" = file.path(db_dir(), "psu_metadata.parquet")
+  ),
+  Downloads = c(
+    "monthly zips" = lghap_dir,
+    "unzipped daily .nc files" = file.path(lghap_dir, "extracted")
+  ),
+  Writes = setNames(
+    file.path(monthly_base, paste0("lghap_", vars)),
+    rep("cluster values, one file per month", length(vars))
+  ),
+  Logs = logs_dir
+)
+
+# ── Planned work ──────────────────────────────────────────────────────────────
+
+work <- bind_rows(lapply(vars, function(v) {
+  w <- pending_work(lghap_tables[[v]])
+  w$var <- rep(v, nrow(w))
+  w
+}))
+if (length(cli_args) >= 2) {
+  only_countries <- toupper(strsplit(cli_args[2], ",")[[1]])
+  work <- work[work$country %in% only_countries, ]
 }
 
-# ── Zip files ─────────────────────────────────────────────────────────────────
+dhs <- read_parquet(file.path(db_dir(), "psu_metadata.parquet"))
 
-if (download) {
-  lghap_metadata <- discover_lghap_records()
-  lghap_download_meta <- lghap_metadata |>
-    filter(tempres == "daily" & global == TRUE)
-
-  download_result <- lapply(seq_len(nrow(lghap_download_meta)), function(i) {
-    rec <- lghap_download_meta[i, ]
-    message(sprintf(
-      "Processing record %d/%d: %s",
-      i,
-      nrow(lghap_download_meta),
-      rec$title
+# Monthly files are named by country name, the warehouse by DHS code.
+work$CountryName <- vapply(seq_len(nrow(work)), function(i) {
+  nm <- unique(dhs$CountryName[dhs$file_source %in% work$units[[i]]])
+  if (length(nm) != 1) {
+    stop(sprintf(
+      "%s: expected one country name for units %s, found %d",
+      work$file[i],
+      paste(work$units[[i]], collapse = ", "),
+      length(nm)
     ))
-    download_lghap_files(base_url = rec$url, type = rec$type, year = rec$year)
-  })
-  zip_files <- unlist(lapply(download_result, `[[`, "downloaded"))
-} else {
-  message("Skipping download. Set download=TRUE to enable.")
-  zip_files <- list.files(
-    file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP"),
-    pattern = "^LGHAP\\.Global_(AOD|PM25)\\.D001\\.M[0-9]{6}\\.zip$",
-    full.names = TRUE
-  )
-}
+  }
+  nm
+}, "")
+work$key <- paste(work$var, work$country, work$tag, sep = "|")
 
-message("Zip files to process: ", length(zip_files))
+message(sprintf(
+  "%d file(s) to build: %s",
+  nrow(work),
+  paste(basename(work$file), collapse = ", ")
+))
 
-# ── DHS points ────────────────────────────────────────────────────────────────
-
-dhs <- read_parquet(
-  file.path(
-    Sys.getenv("DATA_OUT_FOLDER"),
-    "dhs_geolink_db",
-    "psu_metadata.parquet"
-  )
-)
-message(
-  nrow(dhs),
-  " DHS clusters across ",
-  n_distinct(dhs$DHS_CountryCode),
-  " countries"
-)
-
-countries <- sort(unique(dhs$CountryName))
-
-if (!is.null(countries_filter)) {
-  countries <- intersect(countries, countries_filter)
-}
-
-# Precompute buffered PSUs for all countries once (expensive, do it once)
-message("Buffering PSUs for ", length(countries), " countries...")
-psu_buffered_list <- lapply(countries, function(country) {
-  dhs_country <- dhs |> filter(CountryName == country)
-  dhs_sf <- st_as_sf(dhs_country, coords = c("LONGNUM", "LATNUM"), crs = 4326)
-  buffer_psu(dhs_sf, country)
-})
-names(psu_buffered_list) <- countries
-
-# ── Progress log ──────────────────────────────────────────────────────────────
-
-# Each worker writes a per-zip plain-text log file here when it finishes.
-# Inspect this directory any time during the run to see what has completed.
-logs_dir <- file.path(
-  Sys.getenv("DATA_IN_FOLDER"),
-  "LGHAP",
-  "logs",
-  "processed"
-)
-
-monthly_base <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "monthly")
-
-if (!is.null(countries_filter)) {
-  # Every zip is already logged as "processed" from the original full run,
-  # so the log-based skip below would exclude everything. Instead, check
-  # the filtered country's own monthly output: a zip still needs (re)work
-  # if that file is missing or doesn't yet contain new_survey_prefix.
-  message(sprintf(
-    "countries_filter active (%s) — checking existing monthly files for %s",
-    paste(countries_filter, collapse = ", "),
-    new_survey_prefix
-  ))
-  needs_rerun <- vapply(zip_files, function(zip_path) {
-    parsed <- parse_lghap_zip_name(basename(zip_path))
-    out_file <- file.path(
-      monthly_base,
-      paste0("lghap_", parsed$var),
-      paste0(countries_filter[1], "_", parsed$year_month, ".parquet")
+# One task per (item, month) whose monthly file does not exist yet.
+tasks <- bind_rows(lapply(seq_len(nrow(work)), function(i) {
+  w <- work[i, ]
+  ym <- lghap_item_months(w$date_from, w$date_to)
+  tibble(
+    key = w$key,
+    var = w$var,
+    CountryName = w$CountryName,
+    ym = ym,
+    zip_name = sprintf("LGHAP.Global_%s.D001.M%s.zip", w$var, ym),
+    monthly_file = lghap_monthly_file(
+      monthly_base, w$var, w$CountryName, ym, w$tag
     )
-    if (!file.exists(out_file)) {
-      return(TRUE)
+  )
+}))
+if (nrow(tasks) > 0) {
+  tasks <- tasks[!file.exists(tasks$monthly_file), ]
+}
+
+message(sprintf(
+  "%d monthly file(s) to extract, from %d zip(s)",
+  nrow(tasks),
+  n_distinct(tasks$zip_name)
+))
+
+if (nrow(tasks) > 0) {
+  # ── Buffers ─────────────────────────────────────────────────────────────────
+
+  # Each item's clusters, buffered once: 2 km urban, 10 km rural.
+  todo <- work[work$key %in% tasks$key, ]
+  message("Buffering PSUs for ", nrow(todo), " item(s)...")
+  psu_buffered_list <- lapply(seq_len(nrow(todo)), function(i) {
+    pts <- dhs |> filter(file_source %in% todo$units[[i]])
+    dhs_sf <- st_as_sf(pts, coords = c("LONGNUM", "LATNUM"), crs = 4326)
+    buffer_psu(dhs_sf, todo$CountryName[i])
+  })
+  names(psu_buffered_list) <- todo$key
+
+  # ── Zips ────────────────────────────────────────────────────────────────────
+
+  # A month is read from its extracted folder if complete, else from its
+  # zip; when neither is there (e.g. a year added since the first run), the
+  # zip is downloaded.
+  zip_names <- sort(unique(tasks$zip_name))
+  extract_dirs <- file.path(
+    lghap_dir,
+    "extracted",
+    tools::file_path_sans_ext(zip_names)
+  )
+  has_source <- file.exists(file.path(lghap_dir, zip_names)) |
+    dir.exists(extract_dirs)
+  if (any(!has_source)) {
+    missing <- lapply(zip_names[!has_source], parse_lghap_zip_name)
+    message("Downloading ", length(missing), " missing zip(s)...")
+    records <- discover_lghap_records() |>
+      filter(tempres == "daily" & global == TRUE)
+    for (m in missing) {
+      rec <- records |> filter(type == m$var, year == m$year)
+      if (nrow(rec) != 1) {
+        stop(sprintf(
+          "No LGHAP Zenodo record for %s %s (found %d)",
+          m$var,
+          m$year,
+          nrow(rec)
+        ))
+      }
+      download_lghap_files(
+        base_url = rec$url,
+        type = m$var,
+        year = m$year,
+        months = as.integer(m$month)
+      )
     }
-    d <- tryCatch(
-      arrow::read_parquet(out_file, col_select = "DHSID"),
-      error = function(e) NULL
-    )
-    is.null(d) || !any(substr(d$DHSID, 1, 6) == new_survey_prefix)
-  }, logical(1))
-  to_process <- zip_files[needs_rerun]
-} else {
-  files_processed <- list.files(
-    logs_dir,
-    pattern = "^LGHAP\\.Global_(AOD|PM25)\\.D001\\.M[0-9]{6}\\.log$",
-    full.names = TRUE
-  )
+  }
 
-  files_processed <- sapply(files_processed, function(f) {
-    f_ <- sub("\\.log$", ".zip", basename(f))
-    f_ <- file.path(dirname(zip_files[1]), f_)
-    return(f_)
-  })
-  # Pre-filter: exclude zips whose log file already records "status: processed"
-  to_process <- zip_files[
-    !zip_files %in% files_processed
-  ]
-}
+  # ── Process zip files in parallel ───────────────────────────────────────────
 
-message(
-  "Already done: ",
-  length(zip_files) - length(to_process),
-  "/",
-  length(zip_files),
-  " — queuing ",
-  length(to_process),
-  " zips"
-)
+  zip_tasks <- split(tasks, tasks$zip_name)
 
-# ── Process zip files in parallel ─────────────────────────────────────────────
-
-if (length(to_process) > 0) {
   plan(multisession, workers = 5)
 
   results <- future_lapply(
-    to_process,
-    function(zip_path) {
-      zip_name <- basename(zip_path)
+    zip_tasks,
+    function(zt) {
+      zip_name <- zt$zip_name[1]
+      zip_path <- file.path(lghap_dir, zip_name)
       parsed <- parse_lghap_zip_name(zip_name)
       var <- parsed$var
       year_month <- parsed$year_month
 
       # Collect log lines locally; message() is silently dropped in multisession.
-      # The log file written at the end of each worker is immediately visible on
-      # the filesystem — check logs_dir any time to see which zips have finished.
-      log_lines <- character()
+      log_lines <- c(sprintf("items: %s", paste(zt$key, collapse = ", ")))
       log <- function(fmt, ...) log_lines <<- c(log_lines, sprintf(fmt, ...))
 
       capture_msgs <- function(expr) {
@@ -189,7 +204,22 @@ if (length(to_process) > 0) {
         })
       }
 
-      # Verify file count
+      finish <- function(status, nc_found, n_rows) {
+        log("[%s] %s, %s rows written", zip_name, status, n_rows)
+        write_lghap_log(
+          file.path(logs_dir, status),
+          zip_name,
+          var,
+          year_month,
+          expected_days,
+          nc_found,
+          status,
+          n_rows,
+          log_lines
+        )
+        list(zip_name = zip_name, status = status, n_rows = n_rows)
+      }
+
       expected_days <- as.integer(
         lubridate::days_in_month(as.Date(paste0(
           parsed$year,
@@ -198,80 +228,47 @@ if (length(to_process) > 0) {
           "-01"
         )))
       )
-      zip_info <- tryCatch(
-        utils::unzip(zip_path, list = TRUE),
-        error = function(e) {
-          log("[%s] cannot read zip: %s", zip_name, e$message)
-          NULL
-        }
-      )
-      nc_found <- if (!is.null(zip_info)) {
-        sum(grepl("\\.nc$", zip_info$Name, ignore.case = TRUE))
-      } else {
-        0L
-      }
 
-      if (is.null(zip_info) || nc_found != expected_days) {
-        log(
-          "[%s] verify FAIL: expected %d, found %d",
-          zip_name,
-          expected_days,
-          nc_found
-        )
-        write_lghap_log(
-          logs_dir,
-          zip_name,
-          var,
-          year_month,
-          expected_days,
-          nc_found,
-          "failed_verify",
-          NA_integer_,
-          log_lines
-        )
-        return(list(
-          zip_name = zip_name,
-          status = "failed_verify",
-          n_rows = NA_integer_
-        ))
-      }
-      log("[%s] verified %d/%d files", zip_name, nc_found, expected_days)
-
-      # Extract zip to a per-zip temp dir (skip if already extracted)
       extract_dir <- file.path(
-        dirname(zip_path),
+        lghap_dir,
         "extracted",
         tools::file_path_sans_ext(zip_name)
       )
-      already_extracted <- dir.exists(extract_dir) &&
-        length(list.files(extract_dir, pattern = "\\.nc$", recursive = TRUE)) ==
-          nc_found
+      n_extracted <- length(list.files(
+        extract_dir,
+        pattern = "\\.nc$",
+        recursive = TRUE
+      ))
 
-      if (already_extracted) {
-        log("[%s] already extracted — skipping unzip", zip_name)
+      if (n_extracted == expected_days) {
+        log("[%s] already extracted, skipping unzip", zip_name)
       } else {
-        extract_ok <- capture_msgs(extract_single_lghap_zip(
-          zip_path,
-          extract_dir
-        ))
-        if (!extract_ok) {
-          log("[%s] extraction failed", zip_name)
-          write_lghap_log(
-            logs_dir,
+        # Verify the zip's file count before unzipping
+        zip_info <- tryCatch(
+          utils::unzip(zip_path, list = TRUE),
+          error = function(e) {
+            log("[%s] cannot read zip: %s", zip_name, e$message)
+            NULL
+          }
+        )
+        nc_found <- if (!is.null(zip_info)) {
+          sum(grepl("\\.nc$", zip_info$Name, ignore.case = TRUE))
+        } else {
+          0L
+        }
+        if (nc_found != expected_days) {
+          log(
+            "[%s] verify FAIL: expected %d, found %d",
             zip_name,
-            var,
-            year_month,
             expected_days,
-            nc_found,
-            "failed_extract",
-            NA_integer_,
-            log_lines
+            nc_found
           )
-          return(list(
-            zip_name = zip_name,
-            status = "failed_extract",
-            n_rows = NA_integer_
-          ))
+          return(finish("failed_verify", nc_found, NA_integer_))
+        }
+        log("[%s] verified %d/%d files", zip_name, nc_found, expected_days)
+        if (!capture_msgs(extract_single_lghap_zip(zip_path, extract_dir))) {
+          log("[%s] extraction failed", zip_name)
+          return(finish("failed_extract", nc_found, NA_integer_))
         }
       }
 
@@ -282,8 +279,11 @@ if (length(to_process) > 0) {
         recursive = TRUE
       )
       log("[%s] found %d nc files to process", zip_name, length(nc_files))
+      if (length(nc_files) != expected_days) {
+        return(finish("failed_extract", length(nc_files), NA_integer_))
+      }
 
-      # Load each raster once, extract all countries from it, then discard it.
+      # Load each raster once, extract all items from it, then discard it.
       #
       # Every warning raised while reading/extracting is promoted to an
       # error, failing the month. terra/GDAL reports an HDF5 chunk read
@@ -294,8 +294,7 @@ if (length(to_process) > 0) {
       total_rows <- 0L
       process_ok <- tryCatch(
         withCallingHandlers({
-          country_days <- vector("list", length(countries))
-          names(country_days) <- countries
+          item_days <- setNames(vector("list", nrow(zt)), zt$key)
 
           for (nc_file in nc_files) {
             date_str <- regmatches(
@@ -305,22 +304,21 @@ if (length(to_process) > 0) {
             date <- as.Date(sub("A", "", date_str), format = "%Y%m%d")
             r <- terra::rast(nc_file, drivers = "NETCDF", guessCRS = TRUE)
 
-            for (country in countries) {
-              country_days[[country]] <- c(
-                country_days[[country]],
-                list(extract_day(r, psu_buffered_list[[country]], date))
+            for (k in zt$key) {
+              item_days[[k]] <- c(
+                item_days[[k]],
+                list(extract_day(r, psu_buffered_list[[k]], date))
               )
             }
             rm(r)
           }
 
-          # Write one parquet per country for this month
-          monthly_dir <- file.path(monthly_base, paste0("lghap_", var))
-          dir.create(monthly_dir, showWarnings = FALSE, recursive = TRUE)
-
-          for (country in countries) {
-            day_results <- dplyr::bind_rows(country_days[[country]]) |>
-              dplyr::mutate(variable = var, country = country) |>
+          # Check every item before writing any, then write one monthly
+          # file per item.
+          out <- lapply(seq_len(nrow(zt)), function(i) {
+            k <- zt$key[i]
+            day_results <- dplyr::bind_rows(item_days[[k]]) |>
+              dplyr::mutate(variable = var, country = zt$CountryName[i]) |>
               dplyr::select(
                 country,
                 DHSID,
@@ -338,19 +336,33 @@ if (length(to_process) > 0) {
             if (n_min0 > 0) {
               stop(sprintf(
                 "%s: %d cluster-days with min = 0 (bad raster read)",
-                country,
+                k,
                 n_min0
               ))
             }
+            # One row per cluster x day x stat
+            expected_rows <- nrow(psu_buffered_list[[k]]) * expected_days * 3
+            if (nrow(day_results) != expected_rows) {
+              stop(sprintf(
+                "%s: expected %d rows, got %d",
+                k,
+                expected_rows,
+                nrow(day_results)
+              ))
+            }
+            day_results
+          })
 
-            arrow::write_parquet(
-              day_results,
-              file.path(
-                monthly_dir,
-                paste0(country, "_", year_month, ".parquet")
-              )
-            )
-            total_rows <- total_rows + nrow(day_results)
+          for (i in seq_len(nrow(zt))) {
+            f <- zt$monthly_file[i]
+            dir.create(dirname(f), showWarnings = FALSE, recursive = TRUE)
+            tmp <- file.path(dirname(f), paste0(".tmp_", basename(f)))
+            arrow::write_parquet(out[[i]], tmp)
+            if (!file.rename(tmp, f)) {
+              stop("could not move ", tmp, " into place")
+            }
+            log("[%s] wrote %s", zip_name, basename(f))
+            total_rows <- total_rows + nrow(out[[i]])
           }
 
           TRUE
@@ -363,58 +375,21 @@ if (length(to_process) > 0) {
         }
       )
 
-      if (isTRUE(process_ok) && !sexratio_drive) {
+      if (isTRUE(process_ok) && !keep_sources) {
         capture_msgs(cleanup_lghap_extracted(extract_dir))
-        log("[%s] cleaned up extracted files", zip_name)
-      } else {
-        log("[%s] keeping extracted files for retry/inspection", zip_name)
-      }
-      expected_clusters <- sum(vapply(psu_buffered_list, nrow, integer(1L)))
-      extract_ok <- ifelse(
-        total_rows == expected_clusters * expected_days * 3,
-        T,
-        F
-      )
-      if (!extract_ok) {
-        log(
-          "[%s] WARNING: expected %d total rows, but wrote %d",
-          zip_name,
-          expected_clusters * expected_days * 3,
-          total_rows
-        )
-      }
-
-      status <- if (isTRUE(process_ok) & extract_ok) {
-        if (!sexratio_drive) {
+        if (file.exists(zip_path)) {
           file.remove(zip_path)
         }
-        "processed"
-      } else {
-        "failed_process"
+        log("[%s] cleaned up extracted files and zip", zip_name)
       }
-      log("[%s] %s — %d rows written", zip_name, status, total_rows)
-      dir.create(
-        file.path(logs_dir, status),
-        showWarnings = FALSE,
-        recursive = TRUE
+
+      finish(
+        if (isTRUE(process_ok)) "processed" else "failed_process",
+        length(nc_files),
+        total_rows
       )
-
-      # Write log file — immediately visible on the filesystem
-
-      write_lghap_log(
-        file.path(logs_dir, status),
-        zip_name,
-        var,
-        year_month,
-        expected_days,
-        nc_found,
-        status,
-        total_rows,
-        log_lines
-      )
-
-      list(zip_name = zip_name, status = status, n_rows = total_rows)
     },
+    future.seed = TRUE,
     future.globals = list(
       parse_lghap_zip_name = parse_lghap_zip_name,
       extract_single_lghap_zip = extract_single_lghap_zip,
@@ -422,10 +397,9 @@ if (length(to_process) > 0) {
       extract_day = extract_day,
       write_lghap_log = write_lghap_log,
       psu_buffered_list = psu_buffered_list,
-      countries = countries,
-      monthly_base = monthly_base,
+      lghap_dir = lghap_dir,
       logs_dir = logs_dir,
-      sexratio_drive = sexratio_drive
+      keep_sources = keep_sources
     ),
     future.packages = c(
       "arrow",
@@ -440,21 +414,19 @@ if (length(to_process) > 0) {
 
   plan(sequential)
 
-  n_ok <- sum(vapply(results, function(r) r$status == "processed", logical(1)))
-  n_fail <- sum(vapply(
-    results,
-    function(r) r$status != "processed",
-    logical(1)
-  ))
+  status <- vapply(results, function(r) r$status, "")
   message(sprintf(
-    "\nParallel done: %d processed, %d failed. Per-zip logs: %s",
-    n_ok,
-    n_fail,
+    "\nParallel done: %d zip(s) processed, %d failed. Per-zip logs: %s",
+    sum(status == "processed"),
+    sum(status != "processed"),
     logs_dir
   ))
+  if (any(status != "processed")) {
+    message("Failed: ", paste(names(status)[status != "processed"], collapse = ", "))
+  }
 }
 
 message(
-  "Download/extract done. Run scripts/02_build_master_parquet/03_insert_lghap.R ",
-  "to join the monthly per-country files into the lghap_pm25/lghap_aod master parquet tables."
+  "Run scripts/02_build_master_parquet/03_insert_lghap.R to join the monthly ",
+  "files into psu_lghap_pm25 / psu_lghap_aod."
 )

@@ -1,176 +1,152 @@
-# Builds the lghap_pm25 / lghap_aod master parquet tables (one file per DHS
-# country code) by concatenating the monthly per-country files produced by
-# scripts/01_download/LGHAP.R.
+# Builds the psu_lghap_pm25 / psu_lghap_aod tables from the monthly files
+# written by scripts/01_download/LGHAP.R.
 #
-# Each monthly file (e.g. "Albania_202001.parquet") is already one row per
-# cluster x date x stat, so no aggregation is needed here — just concatenate
-# every month for a country into a single file, sorted by date. Output
-# follows the same scheme as era5_t2m: one parquet per DHS country code (the
-# 2-letter prefix of DHSID), named "<VAR>_<CC>.parquet" under
-# out/dhs_geolink_db/lghap_<var>.
-#
-# Processed one country at a time (not a single COPY ... PARTITION_BY across
-# all countries) for two reasons, both confirmed by a smoke test before this
-# was wired in:
-#   1. PARTITION_BY reshuffles rows across partitions during the write, so
-#      an ORDER BY on the combined query does NOT carry through to sorted
-#      per-country output files — only a plain COPY to a single file
-#      respects ORDER BY.
-#   2. It keeps each country's failure isolated (see tryCatch below) instead
-#      of one bad file taking down the whole variable's join.
+# What to build comes from logs/plan.json (run scripts/plan.R first). Each
+# planned file is one segment of a table (see scripts/R/segments.R):
+#   PM25_GN.parquet            a country's first file
+#   PM25_GN_GN2024DHS.parquet  a survey added later, all dates
+#   PM25_GN_y2026.parquet      a year added later, all covered surveys
+# and is the concatenation of the item's monthly files
+# (<CountryName>_<YYYYMM>[_<tag>].parquet, one row per cluster x date x
+# stat), sorted by date. An item is built only once all its months are
+# extracted. Each file is recorded in dhs_geolink_db/_segments.csv once
+# written.
 #
 # Sorted by date, not DHSID: DHSID is only ever used as a join key in this
 # codebase (see example_query_db.R), which DuckDB does as a hash join that
 # doesn't benefit from sort order. date is what's actually filtered on
 # (`filter(year == 2020)`), so it's what benefits from row-group pruning.
+# One file per COPY (not PARTITION_BY), since PARTITION_BY does not keep the
+# ORDER BY.
+#
+# Optional CLI arguments: variable (PM25, AOD or all) and comma-separated
+# DHS country codes, e.g. Rscript 03_insert_lghap.R PM25 GN,KE
 
 source(here::here("scripts/R/setup.R"))
+source(here::here("scripts/R/lghap_download.R"))
+source(here::here("scripts/R/segments.R"))
 load_env()
 
+lghap_tables <- c(PM25 = "psu_lghap_pm25", AOD = "psu_lghap_aod")
 
-sexratio_drive <- T
-countries_filter <- "Ethiopia"
-# Restrict to some variables ("PM25", "AOD"); NULL = all.
-vars_filter <- "PM25"
-
-if (sexratio_drive) {
-  Sys.setenv(DATA_IN_FOLDER = "/mnt/ndph/SEXRATIO/data/in")
+cli_args <- commandArgs(trailingOnly = TRUE)
+vars <- if (length(cli_args) >= 1 && toupper(cli_args[1]) != "ALL") {
+  toupper(cli_args[1])
+} else {
+  names(lghap_tables)
+}
+stopifnot(all(vars %in% names(lghap_tables)))
+only_countries <- if (length(cli_args) >= 2) {
+  toupper(strsplit(cli_args[2], ",")[[1]])
+} else {
+  NULL
 }
 
 monthly_base <- file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "monthly")
-out_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
+out_base <- db_dir()
+tables <- pipeline_tables()
 
-message("Joining monthly LGHAP files into per-country outputs...")
+dhs_names <- read_parquet(
+  file.path(out_base, "psu_metadata.parquet"),
+  col_select = c("file_source", "CountryName")
+) |>
+  distinct()
 
-# A failed country writes a log here and the loop moves on to the next
-# one, rather than a single COPY error (disk full, a malformed monthly
-# file, etc.) taking down the whole join and leaving an open connection
-# or a half-written temp file behind.
+# DuckDB spills to local disk (SPILL_DIR in .env): spilling to the network
+# drive corrupted a temp block on India's join (2026-12-15, "Corrupt
+# temporary file: decompressed block is 0 bytes").
+spill_root <- Sys.getenv(
+  "SPILL_DIR",
+  unset = file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "duckdb_spill")
+)
+
+# A failed item writes a log here and the loop moves on to the next one.
 join_log_dir <- here::here("logs", "lghap_join")
+
+print_data_paths(
+  Reads = c(
+    "planned work" = here::here("logs", "plan.json"),
+    "clusters" = file.path(out_base, "psu_metadata.parquet"),
+    "cluster values, one file per month" = monthly_base
+  ),
+  Writes = c(
+    file.path(out_base, lghap_tables[vars]),
+    "manifest" = segments_path(out_base)
+  ),
+  "Temporary files" = c("DuckDB" = file.path(spill_root, "lghap")),
+  Logs = join_log_dir
+)
+
 dir.create(
   file.path(join_log_dir, "failed"),
   showWarnings = FALSE,
   recursive = TRUE
 )
 
-lghap_vars <- sub(
-  "^lghap_",
-  "",
-  list.dirs(monthly_base, full.names = FALSE, recursive = FALSE)
-)
-if (!is.null(vars_filter)) {
-  lghap_vars <- intersect(lghap_vars, vars_filter)
-}
+sql_str <- function(x) paste0("'", gsub("'", "''", x, fixed = TRUE), "'")
 
-for (var in lghap_vars) {
-  monthly_dir <- file.path(monthly_base, paste0("lghap_", var))
-  out_dir <- file.path(out_base, paste0("psu_lghap_", tolower(var)))
-  dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
-
-  monthly_files <- list.files(
-    monthly_dir,
-    pattern = "\\.parquet$",
-    full.names = TRUE
-  )
-  base_names <- basename(monthly_files)
-  var_countries <- sort(unique(sub("_[0-9]{6}\\.parquet$", "", base_names)))
-
-  if (!is.null(countries_filter)) {
-    var_countries <- intersect(var_countries, countries_filter)
+for (var in vars) {
+  tbl <- tables[tables$table == lghap_tables[[var]], ]
+  work <- pending_work(tbl$table)
+  if (!is.null(only_countries)) {
+    work <- work[work$country %in% only_countries, ]
   }
+  dir.create(file.path(out_base, tbl$dir), showWarnings = FALSE)
 
-  message(sprintf(
-    "  %s: joining %d countries (%d monthly files) from %s",
-    var,
-    length(var_countries),
-    length(monthly_files),
-    monthly_dir
-  ))
+  message(sprintf("%s: %d file(s) to build", var, nrow(work)))
 
-  join_results <- lapply(var_countries, function(country) {
+  status <- vapply(seq_len(nrow(work)), function(i) {
+    item <- work[i, ]
+    units <- item$units[[1]]
+    label <- paste0(
+      var, "_", item$country,
+      ifelse(is.na(item$tag), "", paste0("_", item$tag))
+    )
     con <- NULL
     tmp_path <- NULL
 
-    status <- tryCatch(
+    tryCatch(
       {
-        # Match by literal filename prefix (not regex) so country names
-        # with spaces/apostrophes (e.g. "Cote d'Ivoire") can't break
-        # pattern matching.
-        prefix <- paste0(country, "_")
-        is_match <- startsWith(base_names, prefix) &
-          grepl(
-            "^[0-9]{6}\\.parquet$",
-            substring(base_names, nchar(prefix) + 1)
-          )
-        files <- monthly_files[is_match]
-        if (length(files) == 0) {
-          stop("no monthly files matched")
+        country_name <- unique(
+          dhs_names$CountryName[dhs_names$file_source %in% units]
+        )
+        if (length(country_name) != 1) {
+          stop(sprintf(
+            "expected one country name for the item's units, found %d",
+            length(country_name)
+          ))
+        }
+
+        files <- lghap_monthly_file(
+          monthly_base,
+          var,
+          country_name,
+          lghap_item_months(item$date_from, item$date_to),
+          item$tag
+        )
+        missing <- files[!file.exists(files)]
+        if (length(missing) > 0) {
+          message(sprintf(
+            "  %s: %d of %d months not extracted yet (e.g. %s), skipped. Run 01_download/LGHAP.R.",
+            label,
+            length(missing),
+            length(files),
+            basename(missing[1])
+          ))
+          return("skipped")
         }
 
         con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
-        # Spill on local disk when LGHAP_SPILL_DIR is set: spilling to the
-        # network drive corrupted a temp block on India's join (2026-12-15,
-        # "Corrupt temporary file: decompressed block is 0 bytes").
-        spill_dir <- file.path(
-          Sys.getenv(
-            "LGHAP_SPILL_DIR",
-            file.path(Sys.getenv("DATA_IN_FOLDER"), "LGHAP", "duckdb_spill")
-          ),
-          country
-        )
+        spill_dir <- file.path(spill_root, "lghap", label)
         dir.create(spill_dir, showWarnings = FALSE, recursive = TRUE)
         DBI::dbExecute(con, "SET memory_limit='20GB'")
-        # Escaped for the same reason as files_sql below — a literal '
-        # in a country name (e.g. "Cote d'Ivoire") ends up in spill_dir
-        # too, which would otherwise break this string literal.
-        DBI::dbExecute(
-          con,
-          sprintf(
-            "SET temp_directory='%s'",
-            gsub("'", "''", spill_dir, fixed = TRUE)
-          )
-        )
+        DBI::dbExecute(con, sprintf("SET temp_directory=%s", sql_str(spill_dir)))
 
-        # SQL-escape each path — a literal ' in a country name (e.g.
-        # "Cote d'Ivoire") ends up in the file path too, which would
-        # otherwise break the SQL string literal below.
-        files_sql <- paste0(
-          "'",
-          gsub("'", "''", files, fixed = TRUE),
-          "'",
-          collapse = ", "
-        )
-
-        # stop()s if a country's files somehow carry more than one DHS
-        # country code, rather than silently picking one.
-        cc_check <- DBI::dbGetQuery(
-          con,
-          sprintf(
-            "SELECT DISTINCT substr(DHSID, 1, 2) AS cc
-             FROM read_parquet([%s], union_by_name = true)",
-            files_sql
-          )
-        )
-        if (nrow(cc_check) != 1) {
-          stop(sprintf(
-            "expected exactly one DHS country code, found %d: %s",
-            nrow(cc_check),
-            paste(cc_check$cc, collapse = ", ")
-          ))
-        }
-        cc <- cc_check$cc[1]
-
-        out_path <- file.path(
-          out_dir,
-          sprintf("%s_%s.parquet", toupper(var), cc)
-        )
-        # Write under a temp name first and rename into place, so a
-        # process kill mid-COPY can never leave a truncated file at the
-        # real output path.
-        tmp_path <- file.path(
-          out_dir,
-          sprintf(".tmp_%s_%s.parquet", toupper(var), cc)
-        )
+        files_sql <- paste(sql_str(files), collapse = ", ")
+        out_path <- file.path(out_base, item$file)
+        # Written under a temporary name and checked before it is moved into
+        # place, so the real path never holds a partial or unchecked file.
+        tmp_path <- file.path(dirname(out_path), paste0(".tmp_", basename(out_path)))
 
         # Monthly files written before extract_day() converted NaN to NA
         # store the mean of an empty buffer (472 island/coastal clusters)
@@ -192,72 +168,89 @@ for (var in lghap_vars) {
                       variable
                FROM read_parquet([%s], union_by_name = true)
                ORDER BY date
-             ) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', DICTIONARY_SIZE_LIMIT 1)",
+             ) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', DICTIONARY_SIZE_LIMIT 1)",
             files_sql,
-            tmp_path
+            sql_str(tmp_path)
           )
         )
 
-        if (!file.rename(tmp_path, out_path)) {
-          # Cross-device fallback: file.rename() fails if out_dir ends up
-          # on a different filesystem than tmp_path.
-          file.copy(tmp_path, out_path, overwrite = TRUE)
-          file.remove(tmp_path)
+        # The file must hold exactly the item's units, all of this country.
+        coverage <- DBI::dbGetQuery(
+          con,
+          sprintf(
+            "SELECT file_source AS unit, count(DISTINCT DHSID) AS n,
+                    count(DISTINCT substr(DHSID, 1, 2)) AS n_cc,
+                    min(substr(DHSID, 1, 2)) AS cc
+             FROM read_parquet(%s) GROUP BY 1",
+            sql_str(tmp_path)
+          )
+        )
+        if (!setequal(coverage$unit, units)) {
+          stop(sprintf(
+            "file holds units %s, the plan expects %s",
+            paste(sort(coverage$unit), collapse = ", "),
+            paste(sort(units), collapse = ", ")
+          ))
         }
-        tmp_path <- NULL
+        if (any(coverage$n_cc != 1) || any(coverage$cc != item$country)) {
+          stop("DHSID country codes do not all match ", item$country)
+        }
 
         # LGHAP values are never exactly 0 (NoData is 32767): a min = 0
-        # cluster-day means a raster read silently returned zeros. Warn rather than
-        # fail, so the table still gets built; re-extract the listed months.
+        # cluster-day means a raster read silently returned zeros. Warn
+        # rather than fail, so the table still gets built; re-extract the
+        # listed months.
         min0 <- DBI::dbGetQuery(
           con,
           sprintf(
             "SELECT strftime(date, '%%Y%%m') AS ym, COUNT(*) AS n
-             FROM read_parquet('%s')
+             FROM read_parquet(%s)
              WHERE stat = 'min' AND value = 0
              GROUP BY 1 ORDER BY 1",
-            gsub("'", "''", out_path, fixed = TRUE)
+            sql_str(tmp_path)
           )
         )
         if (nrow(min0) > 0) {
           message(sprintf(
-            "  WARNING %s/%s: %d cluster-days with min = 0 (bad raster read?) in months %s",
-            var,
-            country,
+            "  WARNING %s: %d cluster-days with min = 0 (bad raster read?) in months %s",
+            label,
             sum(min0$n),
             paste(min0$ym, collapse = ", ")
           ))
         }
 
+        move_into_place(tmp_path, out_path)
+        tmp_path <- NULL
+        record_segment(
+          table = tbl$table,
+          file = item$file,
+          country = item$country,
+          coverage = data.frame(
+            unit = coverage$unit,
+            n = coverage$n,
+            date_from = item$date_from,
+            date_to = item$date_to
+          )
+        )
+        message(sprintf("  %s: written and recorded %s", label, item$file))
         "joined"
       },
       error = function(e) {
-        message(sprintf(
-          "  %s/%s: JOIN FAILED — %s",
-          var,
-          country,
-          conditionMessage(e)
-        ))
+        message(sprintf("  %s: JOIN FAILED, %s", label, conditionMessage(e)))
         writeLines(
           c(
-            paste0("variable: ", var),
-            paste0("country: ", country),
+            paste0("file: ", item$file),
             paste0("error: ", conditionMessage(e)),
             paste0("timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
             "---"
           ),
-          file.path(
-            join_log_dir,
-            "failed",
-            paste0(var, "_", gsub("[^A-Za-z0-9]+", "_", country), ".log")
-          )
+          file.path(join_log_dir, "failed", paste0(label, ".log"))
         )
         "failed"
       },
       finally = {
         # Runs on both the success and error paths, so a mid-COPY failure
-        # never leaves an open DuckDB connection or a stale .tmp_ file
-        # for the next run to trip over.
+        # never leaves an open DuckDB connection or a stale .tmp_ file.
         if (!is.null(con) && DBI::dbIsValid(con)) {
           DBI::dbDisconnect(con, shutdown = TRUE)
         }
@@ -266,20 +259,14 @@ for (var in lghap_vars) {
         }
       }
     )
+  }, "")
 
-    list(country = country, status = status)
-  })
-
-  n_ok <- sum(vapply(
-    join_results,
-    function(r) r$status == "joined",
-    logical(1)
-  ))
   message(sprintf(
-    "  %s: %d/%d countries joined. Failure logs: %s",
+    "%s: %d joined, %d skipped, %d failed. Failure logs: %s",
     var,
-    n_ok,
-    length(join_results),
+    sum(status == "joined"),
+    sum(status == "skipped"),
+    sum(status == "failed"),
     file.path(join_log_dir, "failed")
   ))
 }

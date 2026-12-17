@@ -8,9 +8,10 @@ Builds `dhs_geolink_db`, the parquet warehouse queried in
 2. **02_insert_era5.R**: joins the per-gridpoint ERA5-Land timeseries downloaded by
    [`scripts/01_download/ECMWF.R`](../01_download/ECMWF.R) to DHS clusters and writes
    `psu_era5_t2m/T2M_<CC>.parquet` and `psu_era5_tp/TP_<CC>.parquet` (daily mean/min/max per cluster).
-3. **03_insert_lghap.R**: concatenates the monthly per-country files produced by
-   [`scripts/01_download/LGHAP.R`](../01_download/LGHAP.R) into
-   `psu_lghap_pm25/PM25_<CC>.parquet` and `psu_lghap_aod/AOD_<CC>.parquet`.
+3. **03_insert_lghap.R**: concatenates the monthly files produced by
+   [`scripts/01_download/LGHAP.R`](../01_download/LGHAP.R) for each planned item into
+   `psu_lghap_pm25/PM25_<CC>[_<tag>].parquet` and `psu_lghap_aod/AOD_<CC>[_<tag>].parquet`,
+   and records each file in `_segments.csv`.
 4. **04_insert_climatology.R**: for one variable (T2M by default, or
    `Rscript 04_insert_climatology.R utci`; see `bin_variables` in [`R/bins.R`](../../R/bins.R)) reads
    `era5_<var>/<VAR>_<CC>.parquet` (must already exist, from step 2) and writes
