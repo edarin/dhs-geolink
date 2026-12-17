@@ -35,6 +35,33 @@ load_env <- function(path = here::here(".env")) {
   invisible(TRUE)
 }
 
+#' Print where a script reads and writes its data
+#'
+#' Called near the top of every pipeline script, so the terminal (or log)
+#' shows the actual folders of the run.
+#'
+#' @param ... Character vectors of paths, one argument per heading, e.g.
+#'   `Reads = c("clusters" = "/path/a"), Writes = "/path/b"`. Names within a
+#'   vector are shown as a description next to the path.
+#' @return `NULL` invisibly.
+print_data_paths <- function(...) {
+  sections <- list(...)
+  lines <- "Where the data is stored:"
+  for (heading in names(sections)) {
+    # DATA_IN_FOLDER may end with a slash: show a//b as a/b
+    paths <- gsub("(?<=[^/:])/{2,}", "/", sections[[heading]], perl = TRUE)
+    notes <- names(sections[[heading]])
+    if (is.null(notes)) notes <- rep("", length(paths))
+    lines <- c(
+      lines,
+      paste0("  ", heading, ":"),
+      paste0("    ", paths, ifelse(nzchar(notes), paste0("  (", notes, ")"), ""))
+    )
+  }
+  message(paste(lines, collapse = "\n"))
+  invisible(NULL)
+}
+
 #' Extract LGHAP and ERA5-Land archives
 #'
 #' Unzips LGHAP (AOD, PM2.5) and/or ERA5-Land archives. When `exdir = NULL`

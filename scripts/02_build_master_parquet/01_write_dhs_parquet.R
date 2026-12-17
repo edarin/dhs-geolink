@@ -3,6 +3,15 @@ load_env()
 db_path <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 dir.create(db_path, showWarnings = FALSE, recursive = TRUE)
 
+print_data_paths(
+  Reads = file.path(
+    Sys.getenv("DATA_OUT_FOLDER"),
+    "DHS",
+    c("gps_datasets_metadata.csv", "dhs_gps_cleaned.rds")
+  ),
+  Writes = file.path(db_path, c("survey_metadata.parquet", "psu_metadata.parquet"))
+)
+
 # Insert survey metadata
 survey_metada <- read.csv(
   file.path(

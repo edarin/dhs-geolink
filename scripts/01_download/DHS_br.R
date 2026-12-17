@@ -14,6 +14,22 @@ source(here::here("scripts/R/setup.R"))
 source(here::here("scripts/R/dhs_calendar_conversion.R"))
 load_env()
 
+print_data_paths(
+  Reads = c(
+    "survey inventory" =
+      file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS", "gps_datasets_metadata.csv")
+  ),
+  Downloads = c(
+    "DHS birth recodes" = file.path(Sys.getenv("DATA_IN_FOLDER"), "rdhs_cache", "datasets")
+  ),
+  Writes = c(
+    "all births" = file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db", "br_dhs"),
+    "surveys with an exact date of birth" =
+      file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db", "br_dhs_dob"),
+    "date of birth overview table" = here::here("README.md")
+  )
+)
+
 # Configure rdhs
 update_rdhs_config <- FALSE
 
@@ -334,8 +350,6 @@ dob_overview <- br_all |>
     years_with_dob = paste(sort(unique(SurveyYear[has_dob])), collapse = ", "),
     .groups = "drop"
   ) |>
-  arrange(CountryName) |>
-  filter(n_surveys_dob > 0)
   arrange(CountryName) |>
   filter(n_surveys_dob > 0)
 

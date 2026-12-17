@@ -44,6 +44,21 @@ db_base <- file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db")
 br_dob_dir <- file.path(db_base, "br_dhs_dob")
 psu_metadata_path <- file.path(db_base, "psu_metadata.parquet")
 
+print_data_paths(
+  Reads = c(
+    "births" = br_dob_dir,
+    "clusters" = psu_metadata_path,
+    file.path(db_base, unlist(exposure_sources[vars_to_process]))
+  ),
+  Writes = c(
+    file.path(db_base, sprintf("br_dob_%s", tolower(vars_to_process))),
+    "overview table" = here::here("README.md")
+  ),
+  "Temporary files" = c(
+    "DuckDB" = file.path(Sys.getenv("SPILL_DIR"), "duckdb_spill", "br_dob_exposure")
+  )
+)
+
 dob_countries <- gsub(
   "^BR_|\\.parquet$",
   "",

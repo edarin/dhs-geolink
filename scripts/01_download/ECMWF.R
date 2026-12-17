@@ -121,6 +121,20 @@ grid_map_path <- file.path(
   "dhs_geolink_db",
   sprintf("psu_%s_gridpoint_map.parquet", file_prefix)
 )
+
+print_data_paths(
+  Reads = c(
+    "planned work" = here::here("logs", "plan.json"),
+    "clusters" = file.path(dirname(grid_map_path), "psu_metadata.parquet")
+  ),
+  Downloads = setNames(output_dir, sprintf("one .%s per grid point file", raw_ext)),
+  Writes = c(
+    "hourly values per grid point" = file.path(output_dir, "parquet_points"),
+    "clusters to grid points" = grid_map_path
+  ),
+  Logs = here::here("logs", paste0(file_prefix, c("_download", "_extract", "_check")))
+)
+
 cluster_grid_map <- if (file.exists(grid_map_path)) {
   read_parquet(grid_map_path)
 } else {

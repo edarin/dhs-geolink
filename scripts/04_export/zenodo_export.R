@@ -150,6 +150,13 @@ if (length(args) > 0) {
   }
   sources <- Filter(function(s) s$record %in% args, sources)
 }
+
+print_data_paths(
+  Reads = db_base,
+  Writes = file.path(export_base, unique(vapply(sources, `[[`, "", "record"))),
+  "Temporary files" = c("DuckDB" = spill_dir)
+)
+
 # Optional, for testing: ZENODO_EXPORT_COUNTRIES=AL,AM limits to those DHS codes.
 countries <- strsplit(Sys.getenv("ZENODO_EXPORT_COUNTRIES"), ",")[[1]]
 

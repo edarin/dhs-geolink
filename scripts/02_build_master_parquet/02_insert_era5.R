@@ -339,6 +339,23 @@ spill_root <- Sys.getenv(
   )
 )
 
+print_data_paths(
+  Reads = c(
+    "planned work" = here::here("logs", "plan.json"),
+    "hourly values per grid point" = parquet_points_dir,
+    "clusters to grid points" = clean_map_path
+  ),
+  Writes = c(
+    file.path(out_base, var_tables),
+    "manifest" = segments_path(out_base)
+  ),
+  "Temporary files" = c(
+    "batches" = file.path(Sys.getenv("DATA_IN_FOLDER"), toupper(file_prefix), "join_tmp"),
+    "DuckDB" = spill_root
+  ),
+  Logs = join_log_dir
+)
+
 work_items <- split(work, seq_len(nrow(work)))
 
 future_lapply(work_items, function(item) {

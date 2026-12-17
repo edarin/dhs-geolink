@@ -17,6 +17,19 @@ dhs_log_path <- file.path(
   "dhs_processing_log.txt"
 )
 
+print_data_paths(
+  Downloads = c(
+    "DHS GPS datasets" = file.path(Sys.getenv("DATA_IN_FOLDER"), "rdhs_cache", "datasets"),
+    "country borders" = file.path(Sys.getenv("DATA_IN_FOLDER"), "world_shapefile")
+  ),
+  Writes = c(
+    "cleaned clusters, survey inventory, dropped clusters" =
+      file.path(Sys.getenv("DATA_OUT_FOLDER"), "DHS"),
+    "country overview table" = here::here("README.md")
+  ),
+  Log = dhs_log_path
+)
+
 writeLines(
   paste("DHS processing log —", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
   dhs_log_path

@@ -49,6 +49,25 @@ climatology_dir <- file.path(db_base, sprintf("psu_%s_climatology", tolower(var)
 out_dir <- file.path(db_base, sprintf("br_mob_%s_bins", tolower(var)))
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
+print_data_paths(
+  Reads = c(
+    "births" = br_dir,
+    "clusters" = psu_metadata_path,
+    "daily exposure" = exposure_dir,
+    "decile cutoffs" = climatology_dir
+  ),
+  Writes = out_dir,
+  "Temporary files" = c(
+    "batches" = file.path(out_dir, "_batches_tmp"),
+    "sorting" = file.path(out_dir, "_sort_tmp"),
+    "DuckDB" = file.path(
+      Sys.getenv("SPILL_DIR"),
+      "duckdb_spill",
+      sprintf("br_mob_%s_bins", tolower(var))
+    )
+  )
+)
+
 mob_countries <- gsub(
   "^BR_|\\.parquet$",
   "",

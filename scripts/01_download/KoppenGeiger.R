@@ -27,6 +27,11 @@ resolution <- "0p00833333" # ~1 km, see kg_resolutions
 kg_dir <- file.path(Sys.getenv("DATA_IN_FOLDER"), "Koppen-Geiger")
 zip_path <- file.path(kg_dir, kg_zip_name)
 
+print_data_paths(
+  Downloads = zip_path,
+  Writes = c("maps and legend" = file.path(kg_dir, "extracted"))
+)
+
 if (download) {
   kg_download(kg_dir)
 } else {

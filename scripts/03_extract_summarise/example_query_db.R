@@ -31,6 +31,8 @@ library(duckdb)
 library(DBI)
 library(dbplyr)
 
+print_data_paths(Reads = file.path(Sys.getenv("DATA_OUT_FOLDER"), "dhs_geolink_db"))
+
 # connect_dhs_geolink_db() (R/connect.R) opens a duckdb connection
 # and registers every table below as a SQL view in one go.
 con <- connect_dhs_geolink_db(
