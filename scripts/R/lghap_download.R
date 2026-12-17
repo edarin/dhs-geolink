@@ -458,3 +458,42 @@ is_lghap_zip_processed <- function(logs_dir, zip_name) {
   })
   any(lines == "status: processed")
 }
+
+#' Months of a work item, as "YYYYMM"
+#'
+#' LGHAP is extracted by month, so an item must start on the 1st of a month
+#' and end on the last day of a month.
+#'
+#' @param date_from,date_to Dates of a work item (see pending_work()).
+lghap_item_months <- function(date_from, date_to) {
+  date_from <- as.Date(date_from)
+  date_to <- as.Date(date_to)
+  if (
+    format(date_from, "%d") != "01" ||
+      format(date_to + 1, "%d") != "01"
+  ) {
+    stop(
+      "LGHAP work items must cover whole months, got ",
+      date_from, "..", date_to,
+      call. = FALSE
+    )
+  }
+  format(seq(date_from, date_to, by = "month"), "%Y%m")
+}
+
+#' Path of a monthly LGHAP extraction file
+#'
+#' `<monthly_base>/lghap_<VAR>/<CountryName>_<YYYYMM>[_<tag>].parquet`: no tag
+#' for a country's first file (the original full extraction), the work
+#' item's tag (`GN2024DHS`, `y2026`) for later ones.
+lghap_monthly_file <- function(monthly_base, var, country_name, ym, tag = NA) {
+  file.path(
+    monthly_base,
+    paste0("lghap_", var),
+    paste0(
+      country_name, "_", ym,
+      ifelse(is.na(tag), "", paste0("_", tag)),
+      ".parquet"
+    )
+  )
+}
